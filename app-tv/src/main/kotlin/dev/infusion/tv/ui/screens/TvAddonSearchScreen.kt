@@ -59,7 +59,9 @@ import androidx.tv.material3.Text
 import dev.infusion.core.domain.search.SearchHistoryLimits
 import dev.infusion.core.domain.search.SearchHistoryQueries
 import dev.infusion.core.model.metadata.PersonId
+import dev.infusion.feature.vertical.media.PersonBandOccurrence
 import dev.infusion.feature.vertical.media.PersonCardUi
+import dev.infusion.feature.vertical.media.peopleBandOccurrences
 import dev.infusion.feature.vertical.search.AddonSearchStateHolder
 import dev.infusion.feature.vertical.search.AddonSearchUiState
 import dev.infusion.source.aggregation.search.SearchDestination
@@ -150,7 +152,7 @@ fun TvAddonSearchScreen(
             add(
                 SearchBrowseRow(
                     key = SEARCH_PEOPLE_ROW_KEY,
-                    itemKeys = { people.mapNotNull { it.activationKey } },
+                    itemKeys = { searchPeopleOccurrences(people).mapNotNull { it.focusKey } },
                 ) {
                     SearchPeopleRow(
                         people = people,
@@ -503,6 +505,13 @@ private fun SearchInputRow(
 
 }
 
+private fun searchPeopleOccurrences(people: List<PersonCardUi>): List<PersonBandOccurrence> =
+    peopleBandOccurrences(
+        people = people,
+        itemKey = { person -> person.activationKey ?: person.key },
+        focusKey = { person -> person.activationKey },
+    )
+
 @Composable
 private fun SearchPeopleRow(
     people: List<PersonCardUi>,
@@ -520,15 +529,16 @@ private fun SearchPeopleRow(
             modifier = Modifier.tvBrowseNonRailInset(),
         )
         InfusionContentRow(
-            items = people,
-            key = { person -> person.activationKey ?: person.key },
-        ) { person ->
+            items = searchPeopleOccurrences(people),
+            key = { occurrence -> occurrence.itemKey },
+        ) { occurrence ->
             PersonCard(
-                person = person,
+                person = occurrence.person,
                 requesters = requesters,
                 onOpenPerson = { card ->
                     card.personId?.let(onOpenPerson)
                 },
+                focusKey = occurrence.focusKey,
                 onFocusedKeyChanged = onContentKeyFocused,
             )
         }

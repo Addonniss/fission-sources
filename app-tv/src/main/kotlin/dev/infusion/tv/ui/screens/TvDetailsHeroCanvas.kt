@@ -90,6 +90,8 @@ internal fun TvDetailsHeroCanvas(
     posterPresentation: HeroPosterPresentation,
     modifier: Modifier = Modifier,
 
+    readabilityRamps: Boolean = true,
+
     heroImageReadiness: HeroImageReadiness? = null,
 ) {
     val backdropLocator = hero?.backdropLocator
@@ -108,6 +110,7 @@ internal fun TvDetailsHeroCanvas(
         posterPresentation = posterPresentation,
         underlay = underlay,
         scrolledPastHero = scrolledPastHero,
+        readabilityRamps = readabilityRamps,
 
         primarySettled = primarySettled,
         heroPublished = hero != null,
@@ -184,6 +187,8 @@ internal fun TvDetailsBackdropCanvas(
         underlay = DetailsArtwork(),
         scrolledPastHero = false,
 
+        readabilityRamps = true,
+
         primarySettled = true,
         heroPublished = backdropLocator != null,
         heroImageReadiness = null,
@@ -201,6 +206,8 @@ private fun DetailsCanvasBackdrop(
     posterPresentation: HeroPosterPresentation,
     underlay: DetailsArtwork,
     scrolledPastHero: Boolean,
+
+    readabilityRamps: Boolean,
 
     primarySettled: Boolean,
 
@@ -391,7 +398,7 @@ private fun DetailsCanvasBackdrop(
                 }
             }
 
-            HeroReadabilityRamps()
+            if (readabilityRamps) HeroReadabilityRamps()
         }
     }
 }

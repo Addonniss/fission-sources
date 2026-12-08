@@ -798,7 +798,6 @@ fun TvSeriesDetailsScreen(
 
                     TvCanonicalStudiosNetworks(
                         canonical,
-                        modifier = Modifier.tvBrowseNonRailInset(),
                         requesters = requesters,
                         onOpenEntity = onOpenCompany,
                     )

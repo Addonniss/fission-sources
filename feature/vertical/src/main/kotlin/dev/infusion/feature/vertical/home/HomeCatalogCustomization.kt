@@ -67,6 +67,8 @@ data class HomePresentationPreferences(
     val showSpotlight: Boolean = HomePresentationDefaults.SHOW_SPOTLIGHT,
 
     val spotlightSource: HomeSpotlightSource = HomeSpotlightSource.Automatic,
+
+    val spotlightAmbientMinutes: Int = HomePresentationDefaults.SPOTLIGHT_AMBIENT_MINUTES,
 )
 
 fun homeProviderOrder(
@@ -150,6 +152,10 @@ interface HomeCatalogPort {
     fun setShowSpotlight(profileId: String, show: Boolean)
 
     fun setSpotlightSource(profileId: String, source: HomeSpotlightSource)
+
+    fun setSpotlightAmbientMinutes(profileId: String, minutes: Int) {
+
+    }
 }
 
 data class HomeCatalogGroupUi(
@@ -184,6 +190,8 @@ data class HomeCustomizationUiState(
     val spotlightSource: HomeSpotlightSource = HomeSpotlightSource.Automatic,
 
     val spotlightSourceOptions: List<HomeSpotlightSourceOption> = emptyList(),
+
+    val spotlightAmbientMinutes: Int = HomePresentationDefaults.SPOTLIGHT_AMBIENT_MINUTES,
 
     val spotlightSourceNote: String? = null,
     val loading: Boolean = false,
@@ -404,6 +412,7 @@ class HomeCustomizationStateHolder(
             showSpotlight = presentation.showSpotlight,
             spotlightSource = presentation.spotlightSource,
             spotlightSourceOptions = spotlightSourceOptions,
+            spotlightAmbientMinutes = presentation.spotlightAmbientMinutes,
             spotlightSourceNote = spotlightSourceNote,
             loading = false,
             actionMessage = actionMessage,
@@ -415,6 +424,14 @@ class HomeCustomizationStateHolder(
         if (_state.value.spotlightSource == source) return
         scope.launch(ioDispatcher) {
             port.setSpotlightSource(port.viewerProfile().profileId, source)
+            loadState()
+        }
+    }
+
+    fun setSpotlightAmbientMinutes(minutes: Int) {
+        if (_state.value.spotlightAmbientMinutes == minutes) return
+        scope.launch(ioDispatcher) {
+            port.setSpotlightAmbientMinutes(port.viewerProfile().profileId, minutes)
             loadState()
         }
     }

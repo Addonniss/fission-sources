@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -32,9 +35,12 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
 import dev.infusion.core.artworkimage.ArtworkImage
 import dev.infusion.core.artworkimage.ArtworkRequest
+import dev.infusion.core.artworkimage.LocalArtworkLoadEnabled
+import dev.infusion.core.artworkimage.LocalArtworkLoader
 import dev.infusion.core.model.ArtworkPolicy
 import dev.infusion.feature.vertical.media.CanonicalHeroUi
 import dev.infusion.tv.ui.presentation.IdentityHeading
+import dev.infusion.tv.ui.presentation.IdentityLogoState
 import dev.infusion.tv.ui.presentation.IdentityMetadataState
 import dev.infusion.tv.ui.presentation.artworkTargetPx
 import dev.infusion.tv.ui.presentation.entityLogoColorFilter
@@ -72,11 +78,23 @@ fun TvCanonicalHero(
 ) {
     val logoLocator = logoOverrideLocator ?: hero?.logoLocator
 
+    val artworkLoader = LocalArtworkLoader.current
+
+    val artworkLoadEnabled = LocalArtworkLoadEnabled.current
+    var logoAnsweredNothing by remember(logoLocator) { mutableStateOf(false) }
+    val rememberedLogoMiss = logoLocator != null &&
+        artworkLoader?.settledAbsent(logoLocator, ArtworkPolicy.LOGO) == true
+
     val heading = identityHeading(
         declaredLogoLocator = logoLocator,
         canonicalTitle = hero?.title,
         evidenceTitle = titleFallback,
         metadata = headingMetadata,
+        logoState = if (logoAnsweredNothing || rememberedLogoMiss) {
+            IdentityLogoState.ANSWERED_NOTHING
+        } else {
+            IdentityLogoState.DECLARED
+        },
     )
     val headingLocator = (heading as? IdentityHeading.Logo)?.locator
     val headingTitle = (heading as? IdentityHeading.Title)?.text
@@ -109,6 +127,8 @@ fun TvCanonicalHero(
                 logoTag,
                 titleTag,
                 entityLogoRecolour,
+
+                onLogoSettled = { loaded -> if (artworkLoadEnabled) logoAnsweredNothing = !loaded },
             )
             content()
         }
@@ -165,6 +185,8 @@ private fun HeroHeading(
     logoTag: String,
     titleTag: String,
     entityLogoRecolour: Boolean,
+
+    onLogoSettled: ((Boolean) -> Unit)? = null,
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
 
@@ -209,6 +231,8 @@ private fun HeroHeading(
                         contentScale = ContentScale.Fit,
 
                         arrivalFadeMillis = InfusionTvMotion.ARTWORK_FADE_MILLIS,
+
+                        onSettled = onLogoSettled,
 
                         colorFilter = logoColorFilter,
                     )

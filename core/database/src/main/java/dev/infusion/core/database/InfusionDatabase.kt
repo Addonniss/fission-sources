@@ -94,7 +94,7 @@ import dev.infusion.core.database.entity.WatchStateEntity
         HomePresentationPreferenceEntity::class,
         MetadataCacheEntity::class,
     ],
-    version = 26,
+    version = 27,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -170,6 +170,8 @@ abstract class InfusionDatabase : RoomDatabase() {
                     WatchHistoryMigrations.MIGRATION_24_25,
 
                     WatchHistoryMigrations.MIGRATION_25_26,
+
+                    AmbientModeMigrations.MIGRATION_26_27,
                 )
                 .build()
 

@@ -71,7 +71,6 @@ import dev.infusion.tv.ui.screens.TvCollectionPageScreen
 import dev.infusion.tv.ui.screens.TvCollectionScreen
 import dev.infusion.tv.ui.screens.TvDetailsScreen
 import dev.infusion.tv.ui.screens.TvEpisodeDetailsScreen
-import dev.infusion.tv.ui.screens.HomeHeroMetadataFactory
 import dev.infusion.tv.ui.screens.TvHomeScreen
 import dev.infusion.tv.ui.screens.TvWatchlistScreen
 import dev.infusion.tv.ui.screens.TvJellyfinScreen
@@ -595,12 +594,15 @@ private const val PERSON_CREDIT_RESTORE_KEY = "person:credit-restore"
 private const val PLAYBACK_START_FAILED_MESSAGE = "Playback could not be started."
 
 @Composable
-fun TvNavHost(
+fun TvShellPresentationProviders(
     container: AppContainer,
-    navController: NavHostController = rememberNavController(),
+    content: @Composable () -> Unit,
 ) {
+    if (dev.infusion.core.artworkimage.LocalArtworkLoader.current != null) {
+        content()
+        return
+    }
     val ratingAppearance by container.ratingsAppearance.collectAsStateWithLifecycle()
-
     val artworkAppearance by container.appearanceStateHolder.preferences.collectAsStateWithLifecycle()
     val artworkSourceVariants = remember(
         artworkAppearance.tmdbBackdropQuality,
@@ -614,9 +616,20 @@ fun TvNavHost(
     androidx.compose.runtime.CompositionLocalProvider(
         dev.infusion.core.artworkimage.LocalArtworkLoader provides container.artworkLoader,
         dev.infusion.core.artworkimage.LocalArtworkSourceVariants provides artworkSourceVariants,
-
         dev.infusion.tv.ui.presentation.LocalRatingAppearance provides ratingAppearance,
     ) {
+        content()
+    }
+}
+
+@Composable
+fun TvNavHost(
+    container: AppContainer,
+    navController: NavHostController = rememberNavController(),
+) {
+    TvShellPresentationProviders(container) {
+
+        ReportTrailerSurface(navController = navController, container = container)
         TvNavContent(container, navController)
     }
 }
@@ -874,15 +887,7 @@ private fun TvNavContent(
                     homePresentation.resolveUnavailableSpotlightSource()
                 },
 
-                heroMetadataFactory = HomeHeroMetadataFactory { titleId, mediaType, holderScope, hint ->
-                    container.canonicalDetailsStateHolder(
-                        titleId,
-                        mediaType,
-                        holderScope,
-                        identityHint = hint,
-                        loadSecondarySections = false,
-                    )
-                },
+                heroMetadataFactory = container.homeHeroMetadataFactory,
 
                 heroPresentationCache = container.heroPresentationCache,
                 onOpenCard = { card ->
@@ -1227,15 +1232,7 @@ private fun TvNavContent(
                 metadata = container.metadataRepository,
                 mediaIdentityResolver = container.mediaIdentityResolver,
                 watchlistIdentity = container.watchlistIdentityResolver,
-                heroMetadataFactory = HomeHeroMetadataFactory { titleId, mediaType, holderScope, hint ->
-                    container.canonicalDetailsStateHolder(
-                        titleId,
-                        mediaType,
-                        holderScope,
-                        identityHint = hint,
-                        loadSecondarySections = false,
-                    )
-                },
+                heroMetadataFactory = container.homeHeroMetadataFactory,
                 onNavigate = navigateTopLevel,
                 onOpenDetails = { titleId, kind, preview ->
 
@@ -1827,15 +1824,7 @@ private fun TvNavContent(
                 stateHolder = pageHolder,
                 focusRestoreKey = pageCardRestore,
 
-                heroMetadataFactory = HomeHeroMetadataFactory { titleId, mediaType, holderScope, hint ->
-                    container.canonicalDetailsStateHolder(
-                        titleId,
-                        mediaType,
-                        holderScope,
-                        identityHint = hint,
-                        loadSecondarySections = false,
-                    )
-                },
+                heroMetadataFactory = container.homeHeroMetadataFactory,
                 onOpenItem = { item ->
                     item.titleId?.let { titleId ->
 
@@ -2897,9 +2886,9 @@ private fun TvNavContent(
                 segmentLegendEnabled = segmentPreferences.legendEnabled,
 
                 preparation = preparation,
-                castReturnPersonKey = retainedAttempt?.castReturnPersonKey,
-                onCastReturnConsumed = { retainedAttempt?.castReturnPersonKey = null },
-                onOpenCastPerson = { person ->
+                castReturnFocusKey = retainedAttempt?.castReturnFocusKey,
+                onCastReturnConsumed = { retainedAttempt?.castReturnFocusKey = null },
+                onOpenCastPerson = { person, occurrenceKey ->
 
                     val personId = person.personId
                     val playingCandidate = candidate
@@ -2912,7 +2901,7 @@ private fun TvNavContent(
                                 candidate = playingCandidate,
                                 lineage = lineage,
                                 lineageSessionId = lineageSessionId,
-                                castReturnPersonKey = person.activationKey,
+                                castReturnFocusKey = occurrenceKey,
                             ),
                         )
                         navController.navigate(TvRoutes.person(personId))
@@ -3032,6 +3021,21 @@ internal fun ReportNonHomeStartupSurface(
             surface.onStartupSurfaceReady()
             surface.onInitialHeroAbsent()
         }
+    }
+}
+
+@Composable
+private fun ReportTrailerSurface(
+    navController: NavHostController,
+    container: AppContainer,
+) {
+    LaunchedEffect(navController, container) {
+        navController.currentBackStackEntryFlow.collect { entry ->
+            container.setTrailerSurfaceActive(entry.destination.route == TvRoutes.TRAILER)
+        }
+    }
+    DisposableEffect(container) {
+        onDispose { container.setTrailerSurfaceActive(false) }
     }
 }
 

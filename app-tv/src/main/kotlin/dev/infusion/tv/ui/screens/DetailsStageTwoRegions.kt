@@ -9,7 +9,6 @@ import dev.infusion.feature.vertical.media.CanonicalDetailsUiState
 import dev.infusion.feature.vertical.media.CompanyLogoUi
 import dev.infusion.feature.vertical.media.MediaCardUi
 import dev.infusion.feature.vertical.media.PlayableEpisodeRow
-import dev.infusion.feature.vertical.media.companyFocusKey
 import dev.infusion.feature.vertical.media.collectionFocusKey
 import dev.infusion.tv.ui.focus.ContentFocusObserver
 import dev.infusion.tv.ui.focus.FocusKeyRegistry
@@ -102,12 +101,10 @@ internal fun detailsStageTwoRegions(
 private fun personKeys(
     people: List<dev.infusion.feature.vertical.media.PersonCardUi>,
     bandKey: String,
-): List<String> = people.mapNotNull { person ->
-    person.activationKey?.let { contentKey -> detailsOccurrenceKey(bandKey, contentKey) }
-}
+): List<String> = peopleBandOccurrenceKeys(bandKey, people).mapNotNull { occurrence -> occurrence.focusKey }
 
 private fun companyKeys(companies: List<CompanyLogoUi>): List<String> =
-    companies.mapNotNull { it.entityRef?.let(::companyFocusKey) }
+    companyBandOccurrenceKeys(companies).mapNotNull { occurrence -> occurrence.focusKey }
 
 private fun reviewRegion(state: CanonicalDetailsUiState): DetailsStageTwoRegion? {
     val comments = state.reviews.valueOrNull().orEmpty()

@@ -94,4 +94,7 @@ data class HomePresentationPreferenceEntity(
 
     @ColumnInfo(name = "spotlight_source", defaultValue = "auto")
     val spotlightSource: String,
+
+    @ColumnInfo(name = "spotlight_ambient_minutes", defaultValue = "5")
+    val spotlightAmbientMinutes: Int,
 )

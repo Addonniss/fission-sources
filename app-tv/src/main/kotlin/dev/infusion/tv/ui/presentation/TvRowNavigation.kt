@@ -22,6 +22,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
+import dev.infusion.tv.ui.focus.FocusKeyRegistry
 import dev.infusion.tv.ui.focus.LocalTvZoneEntry
 import kotlin.math.abs
 
@@ -365,13 +366,15 @@ internal fun PublishRailLeadingVisibleItem(listState: LazyListState) {
 internal fun rememberSharedRailLaw(
     itemKeys: List<String>,
     paging: RowPagingState? = null,
+
+    pendingOwner: FocusKeyRegistry? = null,
 ): SharedRailLaw {
     val listState = rememberLazyListState(cacheWindow = TvRowRules.RailCacheWindow)
     val spec = rememberRailAnchoredSpec(listState)
     val modifier = rememberRailSelectionHandler(itemKeys, paging)
     PublishRailLeadingVisibleItem(listState)
 
-    MaterializeOwnPendingEntry(listState, itemKeys)
+    MaterializeOwnPendingEntry(listState, itemKeys, pendingOwner)
     return remember(listState, spec, modifier) { SharedRailLaw(listState, spec, modifier) }
 }
 
@@ -379,14 +382,16 @@ internal fun rememberSharedRailLaw(
 private fun MaterializeOwnPendingEntry(
     listState: LazyListState,
     itemKeys: List<String>,
+    pendingOwner: FocusKeyRegistry? = null,
 ) {
-    val zone = LocalTvZoneEntry.current
-    val registry = zone?.registry
-    val armed = registry?.armedKey
-    LaunchedEffect(armed, itemKeys, registry, listState) {
-        if (armed == null || registry == null) return@LaunchedEffect
-        if (registry.isLive(armed)) return@LaunchedEffect
-        val index = itemKeys.indexOf(armed)
+
+    val owner = pendingOwner ?: LocalTvZoneEntry.current?.registry
+    val pending = owner?.pendingKey()
+    LaunchedEffect(pending, itemKeys, owner, listState) {
+        val naming = owner ?: return@LaunchedEffect
+        val target = pending ?: return@LaunchedEffect
+        if (naming.isLive(target)) return@LaunchedEffect
+        val index = itemKeys.indexOf(target)
         if (index < 0) return@LaunchedEffect
         listState.scrollToItem(index)
     }

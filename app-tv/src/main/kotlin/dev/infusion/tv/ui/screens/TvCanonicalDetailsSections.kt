@@ -70,19 +70,23 @@ import dev.infusion.core.model.ArtworkPolicy
 import dev.infusion.core.model.MediaArtworkRef
 import dev.infusion.core.model.metadata.MediaType
 import dev.infusion.core.model.metadata.RatingAppearance
+import dev.infusion.feature.vertical.media.BandOccurrence
 import dev.infusion.feature.vertical.media.CanonicalDetailsUiState
 import dev.infusion.feature.vertical.media.CollectionUi
 import dev.infusion.feature.vertical.media.CompanyLogoUi
 import dev.infusion.feature.vertical.media.MediaCardUi
+import dev.infusion.feature.vertical.media.PersonBandOccurrence
 import dev.infusion.feature.vertical.media.PersonCardUi
 import dev.infusion.feature.vertical.media.PlayableEpisodeRow
 import dev.infusion.feature.vertical.media.ReviewUi
 import dev.infusion.feature.vertical.media.SectionState
 import dev.infusion.feature.vertical.media.TrailerUi
+import dev.infusion.feature.vertical.media.bandOccurrences
 import dev.infusion.feature.vertical.media.canonicalKind
 import dev.infusion.feature.vertical.media.canonicalTitleIdOrNull
 import dev.infusion.feature.vertical.media.collectionFocusKey
 import dev.infusion.feature.vertical.media.companyFocusKey
+import dev.infusion.feature.vertical.media.peopleBandOccurrences
 import dev.infusion.feature.vertical.media.sectionFailureCopy
 import dev.infusion.tv.ui.presentation.InfusionCardAvailabilityBadge
 import dev.infusion.tv.ui.presentation.InfusionCardContextMenuHint
@@ -126,6 +130,7 @@ import dev.infusion.tv.ui.presentation.watchlistBadgeFor
 import dev.infusion.tv.ui.presentation.watchlistEntryKey
 import dev.infusion.tv.ui.theme.InfusionTvAppearance
 import dev.infusion.tv.ui.theme.InfusionTvButton
+import dev.infusion.tv.ui.focus.FocusKeyRegistry
 import dev.infusion.tv.ui.focus.LocalTvZoneEntry
 import dev.infusion.tv.ui.focus.RequestFocusOnKey
 import dev.infusion.tv.ui.focus.stableFocusModifier
@@ -342,6 +347,15 @@ internal fun peopleBandFocusKey(bandKey: String?, person: PersonCardUi): String?
         bandKey?.let { detailsOccurrenceKey(it, contentKey) } ?: contentKey
     }
 
+internal fun peopleBandOccurrenceKeys(
+    bandKey: String?,
+    people: List<PersonCardUi>,
+): List<PersonBandOccurrence> = peopleBandOccurrences(
+    people = people,
+    itemKey = { person -> peopleBandFocusKey(bandKey, person) ?: "cast:${person.key}" },
+    focusKey = { person -> peopleBandFocusKey(bandKey, person) },
+)
+
 @Composable
 fun TvCanonicalStudiosNetworks(
     state: CanonicalDetailsUiState,
@@ -363,33 +377,107 @@ fun TvCanonicalStudiosNetworks(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (state.mediaType == MediaType.SHOW) {
-            CompanyLogoRow("Network", networks, NetworksRowTag, requesters, onFocusedKeyChanged, onOpenEntity)
-            CompanyLogoRow("Studio", studios, StudiosRowTag, requesters, onFocusedKeyChanged, onOpenEntity)
+            CompanyLogoRow(
+                "Network",
+                networks,
+                NetworksRowTag,
+                DetailsStageTwoRegionKeys.NETWORKS,
+                requesters,
+                onFocusedKeyChanged,
+                onOpenEntity,
+            )
+            CompanyLogoRow(
+                "Studio",
+                studios,
+                StudiosRowTag,
+                DetailsStageTwoRegionKeys.STUDIOS,
+                requesters,
+                onFocusedKeyChanged,
+                onOpenEntity,
+            )
         } else {
-            CompanyLogoRow("Studio", studios, StudiosRowTag, requesters, onFocusedKeyChanged, onOpenEntity)
-            CompanyLogoRow("Network", networks, NetworksRowTag, requesters, onFocusedKeyChanged, onOpenEntity)
+            CompanyLogoRow(
+                "Studio",
+                studios,
+                StudiosRowTag,
+                DetailsStageTwoRegionKeys.STUDIOS,
+                requesters,
+                onFocusedKeyChanged,
+                onOpenEntity,
+            )
+            CompanyLogoRow(
+                "Network",
+                networks,
+                NetworksRowTag,
+                DetailsStageTwoRegionKeys.NETWORKS,
+                requesters,
+                onFocusedKeyChanged,
+                onOpenEntity,
+            )
         }
     }
 }
 
+internal fun companyBandOccurrenceKeys(
+    companies: List<CompanyLogoUi>,
+): List<BandOccurrence<CompanyLogoUi>> = bandOccurrences(
+    items = companies,
+    itemKey = { company ->
+        company.entityRef?.let(::companyFocusKey) ?: "company:unproven:${company.name}"
+    },
+    focusKey = { company -> company.entityRef?.let(::companyFocusKey) },
+)
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CompanyLogoRow(
     label: String,
     companies: List<CompanyLogoUi>,
     tag: String,
+    regionKey: String,
     requesters: MutableMap<String, FocusRequester>,
     onFocusedKeyChanged: (String) -> Unit,
     onOpenEntity: (CompanyLogoUi) -> Unit,
 ) {
     if (companies.isEmpty()) return
-    FlowRow(
-        modifier = Modifier.testTag(tag),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text("$label:", style = InfusionTvScaleCalibration.Type.Body)
-        companies.forEach { company ->
-            CompanyLogo(company, requesters, onFocusedKeyChanged, onOpenEntity)
+
+    val occurrences = companyBandOccurrenceKeys(companies)
+    val itemKeys = occurrences.mapNotNull { occurrence -> occurrence.focusKey }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            label,
+            style = InfusionTvScaleCalibration.Type.Emphasis,
+            modifier = Modifier.tvBrowseNonRailInset(),
+        )
+        CompositionLocalProvider(LocalTvRowKey provides regionKey) {
+            val railLaw = rememberSharedRailLaw(
+                itemKeys = itemKeys,
+                pendingOwner = requesters as? FocusKeyRegistry,
+            )
+            CompositionLocalProvider(LocalBringIntoViewSpec provides railLaw.spec) {
+                LazyRow(
+                    state = railLaw.listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(tag)
+                        .then(railLaw.modifier),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = tvRailContentPadding(vertical = 8.dp),
+                ) {
+                    items(
+                        occurrences,
+                        key = { occurrence -> occurrence.itemKey },
+                    ) { occurrence ->
+                        CompanyLogo(
+                            company = occurrence.item,
+                            focusKey = occurrence.focusKey,
+                            requesters = requesters,
+                            onFocusedKeyChanged = onFocusedKeyChanged,
+                            onOpenEntity = onOpenEntity,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -410,6 +498,8 @@ internal fun CompanyLogoFocusFrameOverlay(modifier: Modifier = Modifier) {
 @Composable
 private fun CompanyLogo(
     company: CompanyLogoUi,
+
+    focusKey: String?,
     requesters: MutableMap<String, FocusRequester>,
     onFocusedKeyChanged: (String) -> Unit,
     onOpenEntity: (CompanyLogoUi) -> Unit,
@@ -425,7 +515,6 @@ private fun CompanyLogo(
     }
 
     val logoColorFilter = entityLogoColorFilter(locator, request)
-    val focusKey = company.entityRef?.let { ref -> companyFocusKey(ref) }
 
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
@@ -503,17 +592,18 @@ private fun PersonCreditLine(
     onOpenPersonOccurrence: ((PersonCardUi, String) -> Unit)? = null,
 ) {
     if (people.isEmpty()) return
+    val occurrences = peopleBandOccurrenceKeys(bandKey, people)
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(CreditsChipGap),
         verticalArrangement = Arrangement.spacedBy(CreditsLineRhythm),
     ) {
         Text("$label:", style = InfusionTvScaleCalibration.Type.Body)
-        people.forEach { person ->
+        occurrences.forEach { occurrence ->
             PersonCreditChip(
-                person = person,
+                person = occurrence.person,
                 requesters = requesters,
                 onOpenPerson = onOpenPerson,
-                bandKey = bandKey,
+                focusKey = occurrence.focusKey,
                 onOpenPersonOccurrence = onOpenPersonOccurrence,
             )
         }
@@ -531,6 +621,7 @@ private fun DirectorsRail(
     onOpenPersonOccurrence: ((PersonCardUi, String) -> Unit)? = null,
 ) {
     if (people.isEmpty()) return
+    val occurrences = peopleBandOccurrenceKeys(bandKey, people)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -544,12 +635,12 @@ private fun DirectorsRail(
             horizontalArrangement = Arrangement.spacedBy(CreditsChipGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            items(people, key = { person -> peopleBandFocusKey(bandKey, person) ?: "cast:${person.key}" }) { person ->
+            items(occurrences, key = { occurrence -> occurrence.itemKey }) { occurrence ->
                 PersonCreditChip(
-                    person = person,
+                    person = occurrence.person,
                     requesters = requesters,
                     onOpenPerson = onOpenPerson,
-                    bandKey = bandKey,
+                    focusKey = occurrence.focusKey,
                     onOpenPersonOccurrence = onOpenPersonOccurrence,
                 )
             }
@@ -562,10 +653,9 @@ private fun PersonCreditChip(
     person: PersonCardUi,
     requesters: MutableMap<String, FocusRequester>,
     onOpenPerson: (PersonCardUi) -> Unit,
-    bandKey: String? = null,
+    focusKey: String?,
     onOpenPersonOccurrence: ((PersonCardUi, String) -> Unit)? = null,
 ) {
-    val focusKey = peopleBandFocusKey(bandKey, person)
     if (focusKey == null) {
 
         Text(person.name, style = InfusionTvScaleCalibration.Type.Body)
@@ -642,8 +732,14 @@ fun TvCanonicalCastRow(
         )
 
         CompositionLocalProvider(LocalTvRowKey provides DetailsStageTwoRegionKeys.CAST) {
-            val castItemKeys = cast.mapNotNull { person -> peopleBandFocusKey(bandKey, person) }
-            val railLaw = rememberSharedRailLaw(castItemKeys)
+
+            val occurrences = peopleBandOccurrenceKeys(bandKey, cast)
+            val castItemKeys = occurrences.mapNotNull { occurrence -> occurrence.focusKey }
+
+            val railLaw = rememberSharedRailLaw(
+                itemKeys = castItemKeys,
+                pendingOwner = requesters as? FocusKeyRegistry,
+            )
             CompositionLocalProvider(LocalBringIntoViewSpec provides railLaw.spec) {
                 LazyRow(
                     state = railLaw.listState,
@@ -655,12 +751,16 @@ fun TvCanonicalCastRow(
                     contentPadding = tvRailContentPadding(vertical = 8.dp),
                 ) {
                     items(
-                        cast,
-                        key = { person ->
-                            peopleBandFocusKey(bandKey, person) ?: "cast:${person.key}"
-                        },
-                    ) { person ->
-                        PersonCard(person, requesters, onOpenPerson, bandKey, onOpenPersonOccurrence)
+                        occurrences,
+                        key = { occurrence -> occurrence.itemKey },
+                    ) { occurrence ->
+                        PersonCard(
+                            person = occurrence.person,
+                            requesters = requesters,
+                            onOpenPerson = onOpenPerson,
+                            focusKey = occurrence.focusKey,
+                            onOpenPersonOccurrence = onOpenPersonOccurrence,
+                        )
                     }
                 }
             }
@@ -673,14 +773,15 @@ internal fun PersonCard(
     person: PersonCardUi,
     requesters: MutableMap<String, FocusRequester>,
     onOpenPerson: (PersonCardUi) -> Unit,
-    bandKey: String? = null,
+
+    focusKey: String? = person.activationKey,
     onOpenPersonOccurrence: ((PersonCardUi, String) -> Unit)? = null,
 
     onFocusedKeyChanged: (String) -> Unit = {},
 ) {
     val target = artworkTargetPx(DpSize(PersonCardWidth, PersonCardImageHeight))
 
-    val activationKey = peopleBandFocusKey(bandKey, person)
+    val activationKey = focusKey
     Card(
         onClick = {
             if (activationKey != null) {

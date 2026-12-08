@@ -9,6 +9,7 @@ import dev.infusion.core.database.entity.SourceEntity
 import dev.infusion.core.database.entity.TitleEntity
 import dev.infusion.core.database.model.HealthState
 import dev.infusion.core.domain.home.HomePresentationDefaults
+import dev.infusion.core.domain.home.SpotlightAmbientInterval
 import dev.infusion.core.model.Availability
 import dev.infusion.core.model.AvailabilityId
 import dev.infusion.core.model.AvailabilityKind
@@ -461,6 +462,10 @@ class AddonShellPorts(
                     ?: defaults.showSpotlight,
 
                 spotlightSource = HomeSpotlightSourceCodec.decode(row?.spotlightSource),
+
+                spotlightAmbientMinutes = SpotlightAmbientInterval.sanitize(
+                    row?.spotlightAmbientMinutes ?: defaults.spotlightAmbientMinutes,
+                ),
             )
         }
 
@@ -474,6 +479,7 @@ class AddonShellPorts(
                     spotlightAutoRollSeconds = current.spotlightAutoRollSeconds,
                     showSpotlight = current.showSpotlight,
                     spotlightSource = HomeSpotlightSourceCodec.encodeOrAutomatic(current.spotlightSource),
+                    spotlightAmbientMinutes = current.spotlightAmbientMinutes,
                 ),
             )
             homeSelectionChanges.tryEmit(Unit)
@@ -489,6 +495,7 @@ class AddonShellPorts(
                     spotlightAutoRollSeconds = current.spotlightAutoRollSeconds,
                     showSpotlight = current.showSpotlight,
                     spotlightSource = HomeSpotlightSourceCodec.encodeOrAutomatic(current.spotlightSource),
+                    spotlightAmbientMinutes = current.spotlightAmbientMinutes,
                 ),
             )
             homeSelectionChanges.tryEmit(Unit)
@@ -504,6 +511,7 @@ class AddonShellPorts(
                     spotlightAutoRollSeconds = seconds.coerceAtLeast(0),
                     showSpotlight = current.showSpotlight,
                     spotlightSource = HomeSpotlightSourceCodec.encodeOrAutomatic(current.spotlightSource),
+                    spotlightAmbientMinutes = current.spotlightAmbientMinutes,
                 ),
             )
             homeSelectionChanges.tryEmit(Unit)
@@ -519,6 +527,7 @@ class AddonShellPorts(
                     spotlightAutoRollSeconds = current.spotlightAutoRollSeconds,
                     showSpotlight = show,
                     spotlightSource = HomeSpotlightSourceCodec.encodeOrAutomatic(current.spotlightSource),
+                    spotlightAmbientMinutes = current.spotlightAmbientMinutes,
                 ),
             )
             homeSelectionChanges.tryEmit(Unit)
@@ -534,6 +543,25 @@ class AddonShellPorts(
                     spotlightAutoRollSeconds = current.spotlightAutoRollSeconds,
                     showSpotlight = current.showSpotlight,
                     spotlightSource = HomeSpotlightSourceCodec.encodeOrAutomatic(source),
+                    spotlightAmbientMinutes = current.spotlightAmbientMinutes,
+                ),
+            )
+            homeSelectionChanges.tryEmit(Unit)
+        }
+
+        override fun setSpotlightAmbientMinutes(profileId: String, minutes: Int) {
+            if (!SpotlightAmbientInterval.isAllowed(minutes)) return
+            val current = presentationPreferences(profileId)
+            if (current.spotlightAmbientMinutes == minutes) return
+            db.homePresentationPreferenceDao().insert(
+                HomePresentationPreferenceEntity(
+                    profileId = profileId,
+                    showProviderName = current.showProviderName,
+                    separateContinueWatching = current.separateContinueWatching,
+                    spotlightAutoRollSeconds = current.spotlightAutoRollSeconds,
+                    showSpotlight = current.showSpotlight,
+                    spotlightSource = HomeSpotlightSourceCodec.encodeOrAutomatic(current.spotlightSource),
+                    spotlightAmbientMinutes = minutes,
                 ),
             )
             homeSelectionChanges.tryEmit(Unit)

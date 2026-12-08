@@ -9,4 +9,6 @@ object HomePresentationDefaults {
     const val SPOTLIGHT_AUTO_ROLL_SECONDS: Int = 10
 
     const val SHOW_SPOTLIGHT: Boolean = true
+
+    const val SPOTLIGHT_AMBIENT_MINUTES: Int = 5
 }

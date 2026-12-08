@@ -836,89 +836,107 @@ internal fun TvHomeHeroBlock(
             headingMetadata = metadata,
         ) {
 
-            Box(modifier = Modifier.testTag(HomeHeroIdentityTag)) {
-                Column(verticalArrangement = Arrangement.spacedBy(HomeHeroIdentityGap)) {
+            HomeHeroIdentityColumn(
+                hero = hero,
+                preview = preview,
+                spotlightSize = spotlightSize,
+                spotlightIndex = spotlightIndex,
+            )
+        }
+    }
+}
 
-                    hero?.let { heroState ->
-                        genreLine(heroState.genres)?.let { line ->
-                            Text(
-                                line,
-                                style = InfusionTvScaleCalibration.Type.Body,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag(HomeHeroGenresTag),
-                            )
-                        }
-                    }
+@Composable
+internal fun HomeHeroIdentityColumn(
+    hero: CanonicalHeroUi?,
+    preview: MediaPreview?,
+    modifier: Modifier = Modifier,
+    spotlightSize: Int = 0,
+    spotlightIndex: Int = 0,
+    showDots: Boolean = true,
+) {
+    val accent = LocalInfusionAccent.current
+    Box(modifier = modifier.testTag(HomeHeroIdentityTag)) {
+        Column(verticalArrangement = Arrangement.spacedBy(HomeHeroIdentityGap)) {
 
-                    BoxWithConstraints {
-                        val synopsisMaxWidth = InfusionTvScaleCalibration.ofScreenWidth(
-                            InfusionTvScaleCalibration.Synopsis.MaxScreenWidthFraction,
-                            maxWidth,
-                        )
-                        hero?.overview?.takeIf { it.isNotBlank() }?.let { overview ->
-                            Text(
-                                overview,
-                                style = InfusionTvScaleCalibration.Synopsis.Style,
-                                maxLines = InfusionTvScaleCalibration.Synopsis.MaxLines,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .widthIn(max = synopsisMaxWidth)
-                                    .testTag(HomeHeroSynopsisTag),
-                            )
-                        }
-                    }
+            hero?.let { heroState ->
+                genreLine(heroState.genres)?.let { line ->
+                    Text(
+                        line,
+                        style = InfusionTvScaleCalibration.Type.Body,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag(HomeHeroGenresTag),
+                    )
+                }
+            }
 
-                    val facts = hero?.metadataLine?.takeIf { it.isNotEmpty() } ?: preview?.secondaryFact()
-                    if (facts != null) {
-                        Text(
-                            facts,
-                            style = InfusionTvScaleCalibration.Type.Body,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag(HomeHeroFactsTag),
-                        )
-                    }
+            BoxWithConstraints {
+                val synopsisMaxWidth = InfusionTvScaleCalibration.ofScreenWidth(
+                    InfusionTvScaleCalibration.Synopsis.MaxScreenWidthFraction,
+                    maxWidth,
+                )
+                hero?.overview?.takeIf { it.isNotBlank() }?.let { overview ->
+                    Text(
+                        overview,
+                        style = InfusionTvScaleCalibration.Synopsis.Style,
+                        maxLines = InfusionTvScaleCalibration.Synopsis.MaxLines,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .widthIn(max = synopsisMaxWidth)
+                            .testTag(HomeHeroSynopsisTag),
+                    )
+                }
+            }
 
-                    hero?.ratings?.takeIf { it.isNotEmpty() }?.let { ratings ->
-                        RatingFactsLine(
-                            items = ratings.map(::ratingItem),
+            val facts = hero?.metadataLine?.takeIf { it.isNotEmpty() } ?: preview?.secondaryFact()
+            if (facts != null) {
+                Text(
+                    facts,
+                    style = InfusionTvScaleCalibration.Type.Body,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag(HomeHeroFactsTag),
+                )
+            }
+
+            hero?.ratings?.takeIf { it.isNotEmpty() }?.let { ratings ->
+                RatingFactsLine(
+                    items = ratings.map(::ratingItem),
+                    modifier = Modifier
+                        .testTag(HomeHeroRatingsTag)
+                        .focusProperties { canFocus = false },
+                    itemTag = ::homeHeroRatingChipTag,
+                )
+            }
+
+            if (showDots && spotlightSize > 0) {
+                Row(
+                    modifier = Modifier
+                        .testTag(HomeHeroDotsTag)
+                        .focusProperties { canFocus = false },
+                    horizontalArrangement = Arrangement.spacedBy(HomeHeroDotGap),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    repeat(spotlightSize) { index ->
+                        val current = index == spotlightIndex
+                        Box(
                             modifier = Modifier
-                                .testTag(HomeHeroRatingsTag)
-                                .focusProperties { canFocus = false },
-                            itemTag = ::homeHeroRatingChipTag,
-                        )
-                    }
-
-                    if (spotlightSize > 0) {
-                        Row(
-                            modifier = Modifier
-                                .testTag(HomeHeroDotsTag)
-                                .focusProperties { canFocus = false },
-                            horizontalArrangement = Arrangement.spacedBy(HomeHeroDotGap),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            repeat(spotlightSize) { index ->
-                                val current = index == spotlightIndex
-                                Box(
-                                    modifier = Modifier
-                                        .size(HomeHeroDotSize)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (current) {
-                                                accent
-                                            } else {
-                                                InfusionTvAppearance.TextPrimary.copy(
-                                                    alpha = InfusionTvContour.RestraintContourAlpha,
-                                                )
-                                            },
+                                .size(HomeHeroDotSize)
+                                .clip(CircleShape)
+                                .background(
+                                    if (current) {
+                                        accent
+                                    } else {
+                                        InfusionTvAppearance.TextPrimary.copy(
+                                            alpha = InfusionTvContour.RestraintContourAlpha,
                                         )
-
-                                        .semantics { selected = current }
-                                        .testTag(homeHeroDotTag(index)),
+                                    },
                                 )
-                            }
-                        }
+
+                                .semantics { selected = current }
+                                .testTag(homeHeroDotTag(index)),
+                        )
                     }
                 }
             }

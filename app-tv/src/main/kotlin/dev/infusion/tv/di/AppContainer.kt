@@ -2964,13 +2964,12 @@ class AppContainer(
             if (!provider.equals(dev.infusion.source.tmdb.TmdbEndpoints.IMAGE_PROVIDER, ignoreCase = true)) {
                 return@withContext null
             }
+            val rendition = dev.infusion.source.tmdb.TmdbEndpoints.rasterRendition(size, path)
             artworkCache.getOrLoad(
-                dev.infusion.core.artworkcache.ArtworkCacheKey("meta:$provider", path, size),
+                dev.infusion.core.artworkcache.ArtworkCacheKey("meta:$provider", rendition.path, size),
             ) {
                 val url = try {
-                    dev.infusion.core.network.UrlParser.parse(
-                        dev.infusion.source.tmdb.TmdbEndpoints.imageUrl(size, path),
-                    )
+                    dev.infusion.core.network.UrlParser.parse(rendition.url)
                 } catch (_: dev.infusion.core.network.NetworkPolicyException) {
                     return@getOrLoad null
                 }
@@ -4519,6 +4518,40 @@ class AppContainer(
     private var retainedHomeTab: Pair<String, RetainedHomeTabState>? = null
     private var retainedHomeTabLifetime: CoroutineScope? = null
 
+    private val _retainedHomeTabRevision = MutableStateFlow(0)
+
+    val retainedHomeTabRevision: StateFlow<Int> = _retainedHomeTabRevision.asStateFlow()
+
+    fun existingRetainedHomeTabState(): RetainedHomeTabState? {
+        val profileId = profileScope.activeProfileId
+        return retainedHomeTab?.let { (id, state) -> if (id == profileId) state else null }
+    }
+
+    private val _trailerSurfaceActive = MutableStateFlow(false)
+
+    val trailerSurfaceActive: StateFlow<Boolean> = _trailerSurfaceActive.asStateFlow()
+
+    fun setTrailerSurfaceActive(active: Boolean) {
+        if (_trailerSurfaceActive.value != active) _trailerSurfaceActive.value = active
+    }
+
+    val ambientModeController: dev.infusion.tv.ambient.AmbientModeController by lazy {
+        dev.infusion.tv.ambient.AmbientModeController(appScope) {
+            android.os.SystemClock.elapsedRealtime()
+        }
+    }
+
+    val homeHeroMetadataFactory: dev.infusion.tv.ui.screens.HomeHeroMetadataFactory =
+        dev.infusion.tv.ui.screens.HomeHeroMetadataFactory { titleId, mediaType, holderScope, hint ->
+            canonicalDetailsStateHolder(
+                titleId,
+                mediaType,
+                holderScope,
+                identityHint = hint,
+                loadSecondarySections = false,
+            )
+        }
+
     private var retainedDiscoverTab: Pair<String, RetainedDiscoverTabState>? = null
     private var retainedDiscoverTabLifetime: CoroutineScope? = null
 
@@ -4539,6 +4572,8 @@ class AppContainer(
             spotlight = dev.infusion.tv.ui.screens.HomeSpotlightStateHolder(),
         )
         retainedHomeTab = profileId to state
+
+        _retainedHomeTabRevision.value += 1
         return state
     }
 

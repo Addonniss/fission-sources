@@ -332,7 +332,10 @@ fun TvHomeScreen(
     val heroMetadataKey = remember { mutableStateOf<String?>(null) }
 
     val heroUnderlayOutcome = remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(featured?.key) {
+
+    val ambientSpotlightVisible = dev.infusion.tv.ambient.LocalSpotlightAmbientVisible.current
+    LaunchedEffect(featured?.key, ambientSpotlightVisible) {
+        if (ambientSpotlightVisible) return@LaunchedEffect
         val candidate = featured ?: return@LaunchedEffect
         heroMetadata.feature(candidate.key, candidate.anchor, candidate.preview)
         heroMetadataKey.value = candidate.key
@@ -359,6 +362,8 @@ fun TvHomeScreen(
     }
 
     val rotationSuspended = coldStartSplash?.visible == true ||
+
+        dev.infusion.tv.ambient.LocalSpotlightAmbientVisible.current ||
         (
             chrome.focusedKey != null &&
                 chrome.focusedKey != HomeHeroSpotlightFocusKey &&

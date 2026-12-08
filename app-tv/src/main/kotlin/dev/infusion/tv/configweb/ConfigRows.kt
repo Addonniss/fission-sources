@@ -7,6 +7,7 @@ import dev.infusion.core.domain.appearance.ThemePreset
 import dev.infusion.core.domain.appearance.TmdbBackdropQuality
 import dev.infusion.core.domain.appearance.TmdbLandscapeCardQuality
 import dev.infusion.core.domain.appearance.TopShelfAppearance
+import dev.infusion.core.domain.home.SpotlightAmbientInterval
 import dev.infusion.core.domain.ratings.RatingsPreferences
 import dev.infusion.core.domain.upnext.UpNextSelection
 import dev.infusion.core.domain.upnext.UpNextSource
@@ -1057,6 +1058,41 @@ internal object ConfigRows {
                 write = { token ->
                     token.toIntOrNull()?.let { catalog.setSpotlightAutoRollSeconds(owners.activeProfileId(), it) }
                     verified({ current().spotlightAutoRollSeconds.toString() }, token)
+                },
+            ),
+
+            RowSpec(
+                key = "spotlight_ambient",
+                label = "Ambient Mode",
+                group = GROUP_HOME,
+                control = ConfigRowControl.CHOICE,
+                parentKey = "show_spotlight",
+                active = spotlightActive,
+                choices = {
+                    pairs(
+                        *SpotlightAmbientInterval.ALLOWED_MINUTES.map { minutes ->
+                            minutes.toString() to SpotlightAmbientInterval.choiceLabel(minutes)
+                        }.toTypedArray(),
+                    )
+                },
+                read = { current().spotlightAmbientMinutes.toString() },
+                write = { token ->
+                    val minutes = token.toIntOrNull()
+                    if (minutes == null || !SpotlightAmbientInterval.isAllowed(minutes)) {
+
+                        ConfigApplyResult.Failed("that is not one of the offered intervals")
+                    } else {
+                        catalog.setSpotlightAmbientMinutes(owners.activeProfileId(), minutes)
+                        verified({ current().spotlightAmbientMinutes.toString() }, token)
+                    }
+                },
+                extraRule = { token ->
+                    val minutes = token.toIntOrNull()
+                    if (minutes != null && SpotlightAmbientInterval.isAllowed(minutes)) {
+                        null
+                    } else {
+                        ConfigValidationError("value", "that is not one of the offered intervals")
+                    }
                 },
             ),
             flagRow(

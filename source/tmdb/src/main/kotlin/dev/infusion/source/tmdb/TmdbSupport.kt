@@ -33,12 +33,32 @@ object TmdbEndpoints {
 
     private const val IMAGE_ORIGIN = "https://image.tmdb.org/t/p"
 
+    private const val VECTOR_MASTER_EXTENSION = ".svg"
+    private const val RASTER_RENDITION_EXTENSION = ".png"
+
     fun imageUrl(size: String, path: String): String {
         val cleanSize = size.trim().trim('/').ifEmpty { "original" }
         val cleanPath = path.trim().let { if (it.startsWith("/")) it else "/$it" }
         return "$IMAGE_ORIGIN/$cleanSize$cleanPath"
     }
+
+    fun rasterRendition(size: String, path: String): TmdbRasterRendition {
+        val effectivePath = rasterRenditionPath(path)
+        return TmdbRasterRendition(effectivePath, imageUrl(size, effectivePath))
+    }
+
+    fun rasterRenditionPath(path: String): String {
+
+        val clean = path.trim().let { if (it.startsWith("/")) it else "/$it" }
+        if (!clean.lowercase().endsWith(VECTOR_MASTER_EXTENSION)) return clean
+        return clean.dropLast(VECTOR_MASTER_EXTENSION.length) + RASTER_RENDITION_EXTENSION
+    }
 }
+
+data class TmdbRasterRendition(
+    val path: String,
+    val url: String,
+)
 
 internal val TMDB_LIMITS: NetworkLimits = NetworkLimits(
     maxResponseBytes = 2L * 1024 * 1024,

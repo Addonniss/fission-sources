@@ -14,7 +14,7 @@ class RetainedPlaybackAttempt(
     val lineage: FallbackCoordinator,
     val lineageSessionId: SessionId?,
 
-    var castReturnPersonKey: String? = null,
+    var castReturnFocusKey: String? = null,
 )
 
 class PlaybackRetentionRegistry {

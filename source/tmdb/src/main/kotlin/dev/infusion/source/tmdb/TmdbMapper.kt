@@ -226,6 +226,7 @@ internal class TmdbMapper(private val locale: MetadataLocale) {
                 ?: imageRef(field(primary, fallback) { TmdbJson.string(it, "poster_path") }),
             backdrop = bestImage(primaryImages, "backdrops", languageFirst = false)
                 ?: imageRef(field(primary, fallback) { TmdbJson.string(it, "backdrop_path") }),
+
             logo = bestImage(primaryImages, "logos", languageFirst = true),
         )
     }
@@ -244,7 +245,11 @@ internal class TmdbMapper(private val locale: MetadataLocale) {
         return imageRef(best?.second?.let { TmdbJson.string(it, "file_path") })
     }
 
-    private fun bestImage(images: JSONObject?, arrayKey: String, languageFirst: Boolean): ImageRef? {
+    private fun bestImage(
+        images: JSONObject?,
+        arrayKey: String,
+        languageFirst: Boolean,
+    ): ImageRef? {
         val entries = TmdbJson.arrayOrNull(images, arrayKey) ?: return null
         var best: Pair<Int, JSONObject>? = null
         TmdbJson.forEach(entries) { entry ->

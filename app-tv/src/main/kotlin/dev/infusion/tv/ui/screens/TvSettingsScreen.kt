@@ -98,6 +98,7 @@ import dev.infusion.core.domain.appearance.TmdbBackdropQuality
 import dev.infusion.core.domain.appearance.TmdbLandscapeCardQuality
 import dev.infusion.core.domain.appearance.TopShelfAppearance
 import dev.infusion.core.domain.home.HomePresentationDefaults
+import dev.infusion.core.domain.home.SpotlightAmbientInterval
 import dev.infusion.core.playback.api.AudioLanguagePreference
 import dev.infusion.core.playback.api.AudioLanguageTag
 import dev.infusion.core.playback.api.CompletionThreshold
@@ -942,6 +943,8 @@ const val SettingsHomeSpotlightSourceRow = "settings:home:spotlight-source"
 
 const val SettingsHomeSpotlightIntervalRow = "settings:home:spotlight-interval"
 
+const val SettingsHomeSpotlightAmbientRow = "settings:home:spotlight-ambient"
+
 const val SettingsHomeUpNextSwitch = "settings:home:switch:up-next"
 
 const val SettingsHomeUpNextSourceRow = "settings:home:up-next-source"
@@ -959,6 +962,12 @@ fun spotlightIntervalChoiceLabel(seconds: Int): String =
 
 fun spotlightIntervalValueLabel(seconds: Int): String =
     if (seconds <= 0) "Off" else "${seconds}s"
+
+val SpotlightAmbientIntervals: List<Int> = SpotlightAmbientInterval.ALLOWED_MINUTES
+
+fun spotlightAmbientChoiceLabel(minutes: Int): String = SpotlightAmbientInterval.choiceLabel(minutes)
+
+fun spotlightAmbientValueLabel(minutes: Int): String = SpotlightAmbientInterval.valueLabel(minutes)
 
 fun spotlightSourceChoiceKey(source: HomeSpotlightSource): String = when (source) {
     HomeSpotlightSource.Automatic -> HomeSpotlightSourceCodec.TOKEN_AUTOMATIC
@@ -1027,6 +1036,8 @@ private fun homeRowFocusOrder(
         rows += listOf(HomeFocusCell(column = 0, key = SettingsHomeSpotlightSourceRow))
 
         rows += listOf(HomeFocusCell(column = 0, key = SettingsHomeSpotlightIntervalRow))
+
+        rows += listOf(HomeFocusCell(column = 0, key = SettingsHomeSpotlightAmbientRow))
     }
 
     rows += listOf(HomeFocusCell(column = 0, key = SettingsHomeUpNextSwitch))
@@ -4869,6 +4880,21 @@ private fun HomeSectionContent(
     var spotlightSelectorOpen by remember { mutableStateOf(false) }
     var spotlightSelectorWasOpen by remember { mutableStateOf(false) }
 
+    var spotlightAmbientSelectorOpen by remember { mutableStateOf(false) }
+    var spotlightAmbientSelectorWasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(spotlightAmbientSelectorOpen) {
+        val wasOpen = spotlightAmbientSelectorWasOpen
+        spotlightAmbientSelectorWasOpen = spotlightAmbientSelectorOpen
+        if (wasOpen && !spotlightAmbientSelectorOpen) {
+            repeat(30) {
+                withFrameNanos { }
+                if (requesters[SettingsHomeSpotlightAmbientRow]?.requestFocus() == true) {
+                    return@LaunchedEffect
+                }
+            }
+        }
+    }
+
     var spotlightSourceSelectorOpen by remember { mutableStateOf(false) }
     var spotlightSourceSelectorWasOpen by remember { mutableStateOf(false) }
     LaunchedEffect(spotlightSourceSelectorOpen) {
@@ -5008,6 +5034,16 @@ private fun HomeSectionContent(
                     onFocused = ::reportFocus,
                     onOpen = { spotlightSelectorOpen = true },
                 )
+
+                HomeSelectorRow(
+                    label = "Ambient Mode",
+                    value = spotlightAmbientValueLabel(state.spotlightAmbientMinutes),
+                    tag = SettingsHomeSpotlightAmbientRow,
+                    help = SettingsRowHelp.Home.SpotlightAmbient,
+                    requesters = requesters,
+                    onFocused = ::reportFocus,
+                    onOpen = { spotlightAmbientSelectorOpen = true },
+                )
             }
 
             if (upNext != null && upNextState != null) {
@@ -5109,6 +5145,22 @@ private fun HomeSectionContent(
                 spotlightSelectorOpen = false
             },
             onDismiss = { spotlightSelectorOpen = false },
+        )
+    }
+
+    if (spotlightAmbientSelectorOpen) {
+        GeneralSelectorDialog(
+            rowTag = SettingsHomeSpotlightAmbientRow,
+            choices = SpotlightAmbientIntervals,
+
+            current = state.spotlightAmbientMinutes,
+            choiceKey = { minutes -> minutes.toString() },
+            choiceLabel = { minutes -> spotlightAmbientChoiceLabel(minutes) },
+            onSelect = { chosen ->
+                holder.setSpotlightAmbientMinutes(chosen)
+                spotlightAmbientSelectorOpen = false
+            },
+            onDismiss = { spotlightAmbientSelectorOpen = false },
         )
     }
 }

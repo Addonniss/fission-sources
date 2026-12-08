@@ -16,6 +16,12 @@ sealed interface IdentityHeading {
     data object Empty : IdentityHeading
 }
 
+enum class IdentityLogoState {
+    DECLARED,
+
+    ANSWERED_NOTHING,
+}
+
 private const val RowEvidenceUnknownTitleLabel = "Unknown title"
 
 internal fun isRealIdentityTitle(candidate: String?): Boolean {
@@ -28,9 +34,11 @@ fun identityHeading(
     canonicalTitle: String?,
     evidenceTitle: String?,
     metadata: IdentityMetadataState,
+    logoState: IdentityLogoState = IdentityLogoState.DECLARED,
 ): IdentityHeading {
     val logo = declaredLogoLocator?.takeIf { it.isNotBlank() }
-    if (logo != null) return IdentityHeading.Logo(logo)
+
+    if (logo != null && logoState == IdentityLogoState.DECLARED) return IdentityHeading.Logo(logo)
     val canonical = ContentCardTitle.visibleOrNull(canonicalTitle)
     val evidence = if (isRealIdentityTitle(evidenceTitle)) {
         ContentCardTitle.visibleOrNull(evidenceTitle)

@@ -204,6 +204,10 @@ internal object SettingsRowHelp {
         const val SpotlightInterval =
             "How often the Spotlight moves on by itself. Off leaves it to manual Left/Right."
 
+        const val SpotlightAmbient =
+            "Display Spotlight in full screen after the selected period of inactivity. Off " +
+                "disables Ambient Mode."
+
         const val ShowUpNext = "Shows an Up Next row on Home."
 
         const val UpNextSource =

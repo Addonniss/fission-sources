@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.graphics.Color
@@ -108,9 +109,9 @@ fun TvPlayerScreen(
 
     metadata: PlayerMetadataPresentation = PlayerMetadataPresentation.NONE,
 
-    onOpenCastPerson: (PersonCardUi) -> Unit = {},
+    onOpenCastPerson: (PersonCardUi, String) -> Unit = { _, _ -> },
 
-    castReturnPersonKey: String? = null,
+    castReturnFocusKey: String? = null,
     onCastReturnConsumed: () -> Unit = {},
 
     now: () -> LocalTime = { LocalTime.now() },
@@ -135,7 +136,9 @@ fun TvPlayerScreen(
 
     var browser by remember { mutableStateOf<PlayerBrowser?>(null) }
 
-    var castRowOpen by remember { mutableStateOf(false) }
+    var castRowOpen by remember { mutableStateOf(castReturnFocusKey != null) }
+
+    var castRestoreFocusKey by remember { mutableStateOf(castReturnFocusKey) }
     val hiddenControlsFocus = remember { FocusRequester() }
 
     val contextualSkipFocus = remember { FocusRequester() }
@@ -237,11 +240,17 @@ fun TvPlayerScreen(
         )
     }
 
-    LaunchedEffect(castReturnPersonKey) {
-        if (castReturnPersonKey != null) {
+    LaunchedEffect(castReturnFocusKey) {
+        if (castReturnFocusKey != null) {
+            castRestoreFocusKey = castReturnFocusKey
             castRowOpen = true
             onCastReturnConsumed()
         }
+    }
+
+    fun closeCastRow() {
+        castRowOpen = false
+        castRestoreFocusKey = null
     }
 
     val current = state
@@ -253,7 +262,7 @@ fun TvPlayerScreen(
 
             state?.upNext != null -> onDismissUpNext()
             castRowOpen -> {
-                castRowOpen = false
+                closeCastRow()
             }
             browser != null -> {
                 browser = null
@@ -290,9 +299,11 @@ fun TvPlayerScreen(
                     ),
                     onOpenCastRow = { invoker ->
                         lastSurfaceInvoker = invoker
+
+                        castRestoreFocusKey = null
                         castRowOpen = true
                     },
-                    onCloseCastRow = { castRowOpen = false },
+                    onCloseCastRow = { closeCastRow() },
                     contextualActionActive = contextualActionOffered,
                     contextualNextActive = fullscreenNextOffered,
                     fullscreenNavigationEnabled = fullscreenNavigationEnabled,
@@ -467,7 +478,9 @@ fun TvPlayerScreen(
                     TvPlayerCastRow(
                         cast = cast,
                         requesters = requesters,
-                        focusKey = castReturnPersonKey ?: firstNavigableCastKey(cast),
+
+                        focusKey = castRestoreFocusKey ?: firstNavigableCastKey(cast),
+                        restoring = castRestoreFocusKey != null,
                         onOpenPerson = onOpenCastPerson,
                     )
                 }
@@ -818,7 +831,14 @@ private fun PlayerControls(
         requesters = requesters,
     )
     val controlModifier: @Composable (String) -> Modifier = { key ->
-        if (controlsEnabled) stableFocusModifier(key, requesters, onFocusedKeyChanged) else Modifier
+        if (controlsEnabled) {
+            stableFocusModifier(key, requesters, onFocusedKeyChanged)
+        } else {
+
+            Modifier
+                .testTag(key)
+                .focusProperties { canFocus = false }
+        }
     }
     val ended = state.phase == PlaybackState.ENDED
     val playing = state.phase == PlaybackState.PLAYING
@@ -1227,9 +1247,10 @@ private fun TvPlayerCastRow(
     cast: List<PersonCardUi>,
     requesters: FocusKeyRegistry,
     focusKey: String?,
-    onOpenPerson: (PersonCardUi) -> Unit,
+    restoring: Boolean,
+    onOpenPerson: (PersonCardUi, String) -> Unit,
 ) {
-    RequestFocusOnKey(key = focusKey, requesters = requesters)
+    RequestFocusOnKey(key = focusKey, requesters = requesters, restoration = restoring)
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.BottomStart,
@@ -1244,7 +1265,9 @@ private fun TvPlayerCastRow(
             TvCanonicalCastRow(
                 cast = cast,
                 requesters = requesters,
-                onOpenPerson = onOpenPerson,
+
+                onOpenPerson = { person -> person.activationKey?.let { key -> onOpenPerson(person, key) } },
+                onOpenPersonOccurrence = { person, occurrenceKey -> onOpenPerson(person, occurrenceKey) },
             )
         }
     }
@@ -1254,7 +1277,7 @@ private const val CastRowScrimAlpha = 0.85f
 private val CastRowBottomPadding = 150.dp
 
 internal fun firstNavigableCastKey(cast: List<PersonCardUi>): String? =
-    cast.firstNotNullOfOrNull { it.activationKey }
+    peopleBandOccurrenceKeys(bandKey = null, people = cast).firstNotNullOfOrNull { it.focusKey }
 
 @Composable
 private fun SelectedTracks(state: PlayerUiState) {
