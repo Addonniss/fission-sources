@@ -544,11 +544,11 @@ private fun rememberSeriesPreparationArtwork(
 }
 
 @Composable
-private fun rememberSourcesPosterLocator(
+private fun rememberSourcesIdentity(
     container: AppContainer,
     titleId: TitleId,
     unitKey: String,
-): String? {
+): AppContainer.SourcesIdentityEvidence {
     val episode = remember(unitKey) {
         dev.infusion.core.domain.catalog.parseEpisodeUnitKey(unitKey)
     }
@@ -557,9 +557,11 @@ private fun rememberSourcesPosterLocator(
     val seam = remember(artworkTitleId, mediaType) {
         container.sourcesPosterSeamFor(artworkTitleId, mediaType)
     }
-    var locator by remember(artworkTitleId, mediaType) { mutableStateOf<String?>(null) }
-    LaunchedEffect(seam) { locator = seam() }
-    return locator
+    var evidence by remember(artworkTitleId, mediaType) {
+        mutableStateOf(AppContainer.SourcesIdentityEvidence(title = null, posterLocator = null))
+    }
+    LaunchedEffect(seam) { evidence = seam() }
+    return evidence
 }
 
 @Composable
@@ -2303,7 +2305,7 @@ private fun TvNavContent(
                 container.sourcePickerStateHolder(titleId, editionId, unitKey)
             }
 
-            val posterLocator = rememberSourcesPosterLocator(container, titleId, unitKey)
+            val sourcesIdentity = rememberSourcesIdentity(container, titleId, unitKey)
 
             val episodeUnit = remember(unitKey) {
                 dev.infusion.core.domain.catalog.parseEpisodeUnitKey(unitKey)
@@ -2322,7 +2324,9 @@ private fun TvNavContent(
 
                 headerLogoLocator = headerLogo,
 
-                posterLocator = posterLocator,
+                headerTitle = sourcesIdentity.title,
+
+                posterLocator = sourcesIdentity.posterLocator,
                 onDismissExternalLink = { externalLinkCandidate = null },
                 onOpenExternalLink = { external ->
                     try {

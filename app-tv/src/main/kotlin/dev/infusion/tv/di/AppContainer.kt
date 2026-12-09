@@ -2381,30 +2381,39 @@ class AppContainer(
         seriesTitleId: dev.infusion.core.model.TitleId,
     ): suspend () -> String? = parentShowLogoSeamFor(seriesTitleId)
 
+    data class SourcesIdentityEvidence(
+        val title: String?,
+        val posterLocator: String?,
+    )
+
     fun sourcesPosterSeamFor(
         titleId: dev.infusion.core.model.TitleId,
         mediaType: dev.infusion.core.model.metadata.MediaType,
-    ): suspend () -> String? =
+    ): suspend () -> SourcesIdentityEvidence =
         {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 val locale = metadataLocale()
                 val identity = runCatching {
                     mediaIdentityResolver.resolve(titleId, mediaType, locale)
                 }.getOrNull()
-                val poster = identity?.let { resolved ->
+                val details = identity?.let { resolved ->
                     runCatching {
-                        metadataRepository.observeDetails(resolved, locale).first().details?.artwork?.poster
+                        metadataRepository.observeDetails(resolved, locale).first().details
                     }.getOrNull()
                 }
-                poster?.let { ref ->
-                    dev.infusion.core.model.MediaArtworkRef.metadata(
-                        provider = ref.provider.ifBlank {
-                            dev.infusion.core.model.metadata.ArtworkSizeBuckets.PROVIDER_TMDB
-                        },
-                        path = ref.path,
-                        policy = dev.infusion.core.model.ArtworkPolicy.POSTER,
-                    ).locator
-                }
+                val poster = details?.artwork?.poster
+                SourcesIdentityEvidence(
+                    title = details?.title?.takeIf { it.isNotBlank() },
+                    posterLocator = poster?.let { ref ->
+                        dev.infusion.core.model.MediaArtworkRef.metadata(
+                            provider = ref.provider.ifBlank {
+                                dev.infusion.core.model.metadata.ArtworkSizeBuckets.PROVIDER_TMDB
+                            },
+                            path = ref.path,
+                            policy = dev.infusion.core.model.ArtworkPolicy.POSTER,
+                        ).locator
+                    },
+                )
             }
         }
 

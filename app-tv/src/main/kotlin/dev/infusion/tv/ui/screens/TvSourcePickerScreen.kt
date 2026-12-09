@@ -110,6 +110,8 @@ fun TvSourcePickerScreen(
 
     headerLogoLocator: String? = null,
 
+    headerTitle: String? = null,
+
     posterLocator: String? = null,
 ) {
     val state by stateHolder.state.collectAsStateWithLifecycle()
@@ -174,6 +176,8 @@ fun TvSourcePickerScreen(
 
             TvCanonicalLogoHeader(
                 logoLocator = headerLogoLocator,
+
+                canonicalTitle = headerTitle,
                 modifier = Modifier.testTag(SourcePickerHeaderTag),
                 logoWidthFractionOfScreen = clearLogoFractionForLeftRegion(
                     leftRegionWidth = leftRegionWidth,

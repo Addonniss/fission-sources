@@ -38,6 +38,8 @@ internal fun DetailsStageTwoBlock(
     onReturnToStageOne: () -> Unit,
     headInFlow: Boolean = true,
 
+    titleEvidence: String? = null,
+
     regionNavigation: TvRowNavigation? = null,
 
     stageTwoTopBoundary: (() -> Boolean)? = null,
@@ -100,10 +102,15 @@ internal fun DetailsStageTwoBlock(
         verticalArrangement = Arrangement.spacedBy(TvDetailsStageItemSpacing),
     ) {
 
-        if (headInFlow && hero?.logoLocator != null) {
+        if (headInFlow) {
 
             TvCanonicalLogoHeader(
                 logoLocator = hero?.logoLocator,
+
+                reserveWhenAbsent = true,
+
+                canonicalTitle = hero?.title,
+                evidenceTitle = titleEvidence,
                 modifier = Modifier.padding(horizontal = TvDetailsPageHorizontalPadding),
             )
         }

@@ -114,16 +114,11 @@ private fun PreparationSurface(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
 
-            if (logoLocator != null) {
-                TvCanonicalLogoHeader(logoLocator = logoLocator, modifier = Modifier.fillMaxWidth())
-            } else if (!title.isNullOrBlank()) {
-                Text(
-                    title,
-                    style = InfusionTvScaleCalibration.Type.Headline,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            TvCanonicalLogoHeader(
+                logoLocator = logoLocator,
+                canonicalTitle = title,
+                modifier = Modifier.fillMaxWidth(),
+            )
 
             if (providerLabel != null) {
                 Column(

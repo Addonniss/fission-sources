@@ -676,6 +676,8 @@ fun TvSeriesDetailsScreen(
 
                 hero = canonical?.hero,
 
+                titleEvidence = state.title,
+
                 minHeight = viewportHeight,
 
                 stageHeadPresented = {

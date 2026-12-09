@@ -45,6 +45,7 @@ import dev.infusion.tv.ui.presentation.IdentityMetadataState
 import dev.infusion.tv.ui.presentation.artworkTargetPx
 import dev.infusion.tv.ui.presentation.entityLogoColorFilter
 import dev.infusion.tv.ui.presentation.identityHeading
+import dev.infusion.tv.ui.presentation.rememberFittedIdentityTitleStyle
 import dev.infusion.tv.ui.theme.InfusionTvDetailsMetrics
 import dev.infusion.tv.ui.theme.InfusionTvMotion
 import dev.infusion.tv.ui.theme.InfusionTvScaleCalibration
@@ -52,6 +53,9 @@ import dev.infusion.tv.ui.theme.LocalInfusionTheme
 
 internal const val HeroLogoTag = "canonical:hero:logo"
 internal const val HeroTitleTag = "canonical:hero:title"
+internal const val HeroTitleSlotTag = "canonical:hero:title-slot"
+
+internal const val HeroTitleMaxLines = 2
 
 @Composable
 fun TvCanonicalHero(
@@ -78,24 +82,13 @@ fun TvCanonicalHero(
 ) {
     val logoLocator = logoOverrideLocator ?: hero?.logoLocator
 
-    val artworkLoader = LocalArtworkLoader.current
-
-    val artworkLoadEnabled = LocalArtworkLoadEnabled.current
-    var logoAnsweredNothing by remember(logoLocator) { mutableStateOf(false) }
-    val rememberedLogoMiss = logoLocator != null &&
-        artworkLoader?.settledAbsent(logoLocator, ArtworkPolicy.LOGO) == true
-
-    val heading = identityHeading(
+    val identity = rememberIdentityHeading(
         declaredLogoLocator = logoLocator,
         canonicalTitle = hero?.title,
         evidenceTitle = titleFallback,
         metadata = headingMetadata,
-        logoState = if (logoAnsweredNothing || rememberedLogoMiss) {
-            IdentityLogoState.ANSWERED_NOTHING
-        } else {
-            IdentityLogoState.DECLARED
-        },
     )
+    val heading = identity.heading
     val headingLocator = (heading as? IdentityHeading.Logo)?.locator
     val headingTitle = (heading as? IdentityHeading.Title)?.text
 
@@ -128,7 +121,7 @@ fun TvCanonicalHero(
                 titleTag,
                 entityLogoRecolour,
 
-                onLogoSettled = { loaded -> if (artworkLoadEnabled) logoAnsweredNothing = !loaded },
+                onLogoSettled = identity.onLogoSettled,
             )
             content()
         }
@@ -140,11 +133,26 @@ fun TvCanonicalLogoHeader(
     logoLocator: String?,
     modifier: Modifier = Modifier,
     logoWidthFractionOfScreen: Float? = InfusionTvScaleCalibration.ClearLogo.MaxScreenWidthFraction,
+
+    reserveWhenAbsent: Boolean = false,
+
+    canonicalTitle: String? = null,
+
+    evidenceTitle: String? = null,
 ) {
-    if (logoLocator == null) return
+
+    val identity = rememberIdentityHeading(
+        declaredLogoLocator = logoLocator,
+        canonicalTitle = canonicalTitle,
+        evidenceTitle = evidenceTitle,
+        metadata = IdentityMetadataState.SETTLED,
+    )
+    val heading = identity.heading
+
+    if (heading is IdentityHeading.Empty && !reserveWhenAbsent) return
 
     val headingAlpha = animateFloatAsState(
-        targetValue = 1f,
+        targetValue = if (heading is IdentityHeading.Empty) 0f else 1f,
         animationSpec = tween(InfusionTvMotion.HEADING_FADE_MILLIS),
         label = "canonical-logo-header",
     )
@@ -160,8 +168,8 @@ fun TvCanonicalLogoHeader(
                 .padding(bottom = InfusionTvDetailsMetrics.HeroContentBottomPadding),
         ) {
             HeroHeading(
-                logoLocator = logoLocator,
-                title = null,
+                logoLocator = (heading as? IdentityHeading.Logo)?.locator,
+                title = (heading as? IdentityHeading.Title)?.text,
                 alpha = headingAlpha,
                 headingModifier = Modifier,
                 logoWidthFractionOfScreen = logoWidthFractionOfScreen,
@@ -169,6 +177,9 @@ fun TvCanonicalLogoHeader(
                 logoTag = HeroLogoTag,
                 titleTag = HeroTitleTag,
                 entityLogoRecolour = false,
+                onLogoSettled = identity.onLogoSettled,
+
+                reserveSlot = reserveWhenAbsent,
             )
         }
     }
@@ -187,6 +198,8 @@ private fun HeroHeading(
     entityLogoRecolour: Boolean,
 
     onLogoSettled: ((Boolean) -> Unit)? = null,
+
+    reserveSlot: Boolean = false,
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
 
@@ -207,21 +220,20 @@ private fun HeroHeading(
                 .then(headingModifier),
             contentAlignment = if (centered) Alignment.TopCenter else Alignment.TopStart,
         ) {
+
+            val reservedSlot = Modifier
+                .widthIn(max = logoMaxWidth)
+                .fillMaxWidth()
+                .height(InfusionTvDetailsMetrics.HeroLogoHeight)
+                .padding(bottom = InfusionTvDetailsMetrics.HeroLogoBottomPadding)
+                .testTag(HeroLogoTag)
             if (logoLocator != null) {
 
                 val logoTarget = artworkTargetPx(logoBox)
                 val logoRequest = ArtworkRequest.of(logoLocator, ArtworkPolicy.LOGO, logoTarget)
 
                 val logoColorFilter = entityLogoColorFilter(logoLocator, logoRequest, entityLogoRecolour)
-                Box(
-                    modifier = Modifier
-
-                        .widthIn(max = logoMaxWidth)
-                        .fillMaxWidth()
-                        .height(InfusionTvDetailsMetrics.HeroLogoHeight)
-                        .padding(bottom = InfusionTvDetailsMetrics.HeroLogoBottomPadding)
-                        .testTag(HeroLogoTag),
-                ) {
+                Box(modifier = reservedSlot) {
                     ArtworkImage(
                         request = logoRequest,
                         contentDescription = "Logo",
@@ -239,25 +251,83 @@ private fun HeroHeading(
                 }
             } else if (title != null) {
 
+                val titleEnvelopeHeight = InfusionTvDetailsMetrics.HeroLogoHeight -
+                    InfusionTvDetailsMetrics.HeroLogoBottomPadding
+                val fittedTitleStyle = rememberFittedIdentityTitleStyle(
+                    title = title,
+                    baseStyle = InfusionTvScaleCalibration.Type.Headline,
+                    maxWidth = logoMaxWidth,
+                    maxHeight = titleEnvelopeHeight,
+                    maxLines = HeroTitleMaxLines,
+                )
                 val themeTokens = LocalInfusionTheme.current
                 val titleStyle = if (themeTokens.premium) {
-                    InfusionTvScaleCalibration.Type.Headline.copy(
+                    fittedTitleStyle.copy(
                         brush = Brush.linearGradient(themeTokens.titleGradient),
                     )
                 } else {
-                    InfusionTvScaleCalibration.Type.Headline
+                    fittedTitleStyle
                 }
-                Text(
-                    title,
-                    style = titleStyle,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+
+                Box(
                     modifier = Modifier
-                        .then(if (centered) Modifier.fillMaxWidth() else Modifier)
-                        .testTag(HeroTitleTag),
-                )
+                        .widthIn(max = logoMaxWidth)
+                        .fillMaxWidth()
+                        .height(InfusionTvDetailsMetrics.HeroLogoHeight)
+                        .padding(bottom = InfusionTvDetailsMetrics.HeroLogoBottomPadding)
+                        .testTag(HeroTitleSlotTag),
+                    contentAlignment = if (centered) Alignment.BottomCenter else Alignment.BottomStart,
+                ) {
+                    Text(
+                        title,
+                        style = titleStyle,
+                        maxLines = HeroTitleMaxLines,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag(HeroTitleTag),
+                    )
+                }
+            } else if (reserveSlot) {
+
+                Box(modifier = reservedSlot)
             }
         }
     }
 }
+
+@Composable
+private fun rememberIdentityHeading(
+    declaredLogoLocator: String?,
+    canonicalTitle: String?,
+    evidenceTitle: String?,
+    metadata: IdentityMetadataState,
+): IdentityHeadingPresentation {
+    val artworkLoader = LocalArtworkLoader.current
+
+    val artworkLoadEnabled = LocalArtworkLoadEnabled.current
+    var logoAnsweredNothing by remember(declaredLogoLocator) { mutableStateOf(false) }
+    val rememberedLogoMiss = declaredLogoLocator != null &&
+        artworkLoader?.settledAbsent(declaredLogoLocator, ArtworkPolicy.LOGO) == true
+    val heading = identityHeading(
+        declaredLogoLocator = declaredLogoLocator,
+        canonicalTitle = canonicalTitle,
+        evidenceTitle = evidenceTitle,
+        metadata = metadata,
+        logoState = if (logoAnsweredNothing || rememberedLogoMiss) {
+            IdentityLogoState.ANSWERED_NOTHING
+        } else {
+            IdentityLogoState.DECLARED
+        },
+    )
+    return IdentityHeadingPresentation(
+        heading = heading,
+        onLogoSettled = { loaded -> if (artworkLoadEnabled) logoAnsweredNothing = !loaded },
+    )
+}
+
+private class IdentityHeadingPresentation(
+    val heading: IdentityHeading,
+    val onLogoSettled: (Boolean) -> Unit,
+)

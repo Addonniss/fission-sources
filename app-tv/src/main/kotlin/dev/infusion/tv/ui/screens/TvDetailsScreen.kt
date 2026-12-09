@@ -414,6 +414,8 @@ fun TvDetailsScreen(
                         DetailsStageTwoBlock(
                             hero = canonical?.hero,
 
+                            titleEvidence = state.title,
+
                             minHeight = viewportHeight,
 
                             stageHeadPresented = {
