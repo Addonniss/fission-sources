@@ -5,6 +5,7 @@ import dev.infusion.core.database.dao.AvailabilityDao
 import dev.infusion.core.database.dao.EditionDao
 import dev.infusion.core.database.dao.ExternalIdDao
 import dev.infusion.core.database.dao.IdentityMappingDao
+import dev.infusion.core.database.dao.LastPlayedSourceDao
 import dev.infusion.core.database.dao.LocalAssetDao
 import dev.infusion.core.database.dao.MetadataCacheDao
 import dev.infusion.core.database.dao.PlayableCandidateDao
@@ -43,6 +44,8 @@ class RoomCanonicalConvergenceStore(
     private val metadataCacheDao: MetadataCacheDao,
     private val watchEventDao: WatchEventDao,
     private val watchStateDao: WatchStateDao,
+
+    private val lastPlayedSourceDao: LastPlayedSourceDao? = null,
     private val clock: Clock = Clock.SYSTEM,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val transaction: (block: () -> Unit) -> Unit = { block -> block() },
@@ -185,6 +188,8 @@ class RoomCanonicalConvergenceStore(
         reparentLinks(loserId, survivorId)
 
         convergeWatchState(loserId, survivorId)
+
+        lastPlayedSourceDao?.reconcileTitle(loserId, survivorId)
 
         val filled = survivorRow.copy(
             originalTitle = survivorRow.originalTitle ?: loserRow.originalTitle,

@@ -1,5 +1,6 @@
 package dev.infusion.core.database.mapper
 
+import dev.infusion.core.domain.candidate.SourceEntryFingerprint
 import dev.infusion.core.model.CandidateFamilyId
 import dev.infusion.core.model.CandidateId
 import dev.infusion.core.model.CandidateFacts
@@ -53,6 +54,8 @@ object CandidateSnapshotCodec {
                     .putOpt("language", sub.language)
             }),
         )
+
+        .putOpt("identityEvidence", SourceEntryFingerprint.encode(candidate.identityEvidence))
         .toString()
 
     fun decode(raw: String, transport: TransportDescriptor): PlayableCandidate {
@@ -102,6 +105,10 @@ object CandidateSnapshotCodec {
             createdAt = Instant.ofEpochMilli(o.getLong("createdAt")),
             embeddedSubtitles = embeddedSubtitles,
             durationMs = if (o.isNull("durationMs")) null else o.optLong("durationMs"),
+
+            identityEvidence = SourceEntryFingerprint.decode(
+                o.optString("identityEvidence").takeIf { it.isNotEmpty() },
+            ),
         )
     }
 }

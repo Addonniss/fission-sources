@@ -4,13 +4,17 @@ enum class SourceAutoplayPolicy(val storageKey: String) {
     OFF("off"),
     FIRST_RESPONDING_ADDON("first_responding_addon"),
     FIRST_COMBINED_ADDON_RESULT("first_combined_addon_result"),
+    LAST_PLAYED("last_played"),
     ;
 
     val enabled: Boolean get() = this != OFF
 
+    val usesPreferJellyfin: Boolean
+        get() = this == FIRST_RESPONDING_ADDON || this == FIRST_COMBINED_ADDON_RESULT
+
     companion object {
 
-        val DEFAULT: SourceAutoplayPolicy = OFF
+        val DEFAULT: SourceAutoplayPolicy = LAST_PLAYED
 
         fun resolve(stored: String?): SourceAutoplayPolicy {
             val key = stored?.trim()?.lowercase()

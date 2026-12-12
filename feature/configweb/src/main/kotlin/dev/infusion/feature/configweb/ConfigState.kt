@@ -72,7 +72,16 @@ data class ConfigWidgetState(
     val widgetId: String,
     val label: String,
     val position: Int,
-)
+    val destinationId: String = WIDGET_DESTINATION_UNKNOWN,
+    val destinationLabel: String = WIDGET_DESTINATION_UNKNOWN,
+    val detail: String = "",
+    val available: Boolean = true,
+) {
+    companion object {
+
+        const val WIDGET_DESTINATION_UNKNOWN: String = "unknown"
+    }
+}
 
 data class ConfigWidgetDestinationState(val id: String, val label: String)
 
@@ -113,6 +122,12 @@ data class ConfigCollectionPageState(
     val rows: List<ConfigCollectionRowState> = emptyList(),
 
     val truncated: Boolean = false,
+
+    val packName: String = "",
+
+    val groupName: String = "",
+
+    val label: String = "",
 )
 
 data class ConfigState(
@@ -125,6 +140,7 @@ data class ConfigState(
     val omdbKeyConfigured: Boolean = false,
     val collectionPacks: List<ConfigCollectionPackState> = emptyList(),
     val collectionPages: List<ConfigCollectionPageState> = emptyList(),
+    val collectionPagesTruncated: Boolean = false,
     val widgetDestinations: List<ConfigWidgetDestinationState> = emptyList(),
     val widgetCatalogs: List<ConfigWidgetCatalogState> = emptyList(),
     val widgetCollectionGroups: List<ConfigWidgetCollectionGroupState> = emptyList(),

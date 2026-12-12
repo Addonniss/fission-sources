@@ -123,6 +123,8 @@ class TvConfigOwnerBridge(
         collectionPacks = items.packsState(),
         collectionPages = items.pagesState(),
 
+        collectionPagesTruncated = items.collectionPagesTruncated(),
+
         widgetDestinations = items.widgetDestinationsState(),
         widgetCatalogs = items.widgetCatalogsState(),
         widgetCollectionGroups = items.widgetCollectionGroupsState(),

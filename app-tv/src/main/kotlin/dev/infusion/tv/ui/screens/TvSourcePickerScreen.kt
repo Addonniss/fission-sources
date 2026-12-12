@@ -11,15 +11,19 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
@@ -30,9 +34,12 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
@@ -53,11 +60,13 @@ import androidx.tv.material3.Card
 import androidx.tv.material3.CardBorder
 import androidx.tv.material3.CardColors
 import androidx.tv.material3.CardDefaults
+import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import dev.infusion.core.artworkimage.ArtworkImage
 import dev.infusion.core.artworkimage.ArtworkRequest
 import dev.infusion.core.model.ArtworkPolicy
 import dev.infusion.core.model.PlayableCandidate
+import dev.infusion.feature.vertical.model.LastPlayedTabState
 import dev.infusion.feature.vertical.model.PickerResolution
 import dev.infusion.feature.vertical.model.PickerRow
 import dev.infusion.feature.vertical.model.PickerRowState
@@ -95,6 +104,17 @@ private const val RetryKey = "retry"
 internal const val SourcePickerHeaderTag = "source-picker:header"
 
 internal const val SourcePickerPosterTag = "source-picker:poster"
+
+internal const val SourcePickerLastPlayedIndicatorTag = "source-picker:last-played-indicator"
+
+internal const val LastPlayedIndicatorLabel = "Last Played"
+
+internal val LastPlayedIndicatorStyle: TextStyle =
+    InfusionTvScaleCalibration.Type.SourceRow.copy(fontWeight = FontWeight.Bold)
+
+private const val IndicatorGlyphScale = 1.4f
+
+private val IndicatorGlyphGap = 6.dp
 
 @Composable
 fun TvSourcePickerScreen(
@@ -271,6 +291,10 @@ fun TvSourcePickerScreen(
                     }
                     val visibleRows = state.visibleRows
 
+                    val lastPlayedKey = (state.lastPlayed as? LastPlayedTabState.Matched)
+                        ?.candidate?.candidateId?.value?.toString()
+                    val showsLastPlayedIndicator = state.activeTabKey != PickerTab.LAST_PLAYED_KEY
+
                     when (state.discovery) {
                         SourceDiscoveryState.SEARCHING -> {
                             Text("Looking for sources…", style = InfusionTvScaleCalibration.Type.Body)
@@ -314,7 +338,10 @@ fun TvSourcePickerScreen(
                                         isFirstRow = row.key == visibleRows.first().key,
                                         activeTabKey = state.activeTabKey,
 
-                                        showProviderLine = state.activeTabKey == PickerTab.ALL_KEY,
+                                        showProviderLine = state.activeTabKey == PickerTab.ALL_KEY ||
+                                            state.activeTabKey == PickerTab.LAST_PLAYED_KEY,
+
+                                        isLastPlayed = showsLastPlayedIndicator && row.key == lastPlayedKey,
                                         requesters = requesters,
                                         onFocus = { stateHolder.onUserFocusMoved(it) },
                                         onExitToTabs = { stateHolder.focusTabStrip() },
@@ -452,11 +479,48 @@ private fun sourceRowContentColor(focused: Boolean): Color {
 }
 
 @Composable
+internal fun lastPlayedIndicatorColor(focused: Boolean, contentColor: Color): Color =
+    if (focused) contentColor else LocalInfusionAccent.current
+
+@Composable
+internal fun lastPlayedIndicatorGlyphSize(): Dp {
+    val density = LocalDensity.current
+    return with(density) { (LastPlayedIndicatorStyle.fontSize * IndicatorGlyphScale).toDp() }
+}
+
+@Composable
+private fun LastPlayedSourceIndicator(tint: Color) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(SourcePickerLastPlayedIndicatorTag),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.PlayArrow,
+
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(lastPlayedIndicatorGlyphSize()),
+        )
+        Spacer(modifier = Modifier.width(IndicatorGlyphGap))
+        Text(
+            text = LastPlayedIndicatorLabel,
+            style = LastPlayedIndicatorStyle,
+            color = tint,
+        )
+    }
+}
+
+@Composable
 private fun CandidateRow(
     row: PickerRow,
     isFirstRow: Boolean,
     activeTabKey: String,
     showProviderLine: Boolean,
+
+    isLastPlayed: Boolean = false,
     requesters: MutableMap<String, androidx.compose.ui.focus.FocusRequester>,
     onFocus: (String) -> Unit,
     onExitToTabs: () -> Unit,
@@ -472,6 +536,7 @@ private fun CandidateRow(
         is PickerRowState.TimedOut -> state.candidate
         is PickerRowState.Failed -> state.candidate
         is PickerRowState.ExternalLink -> state.candidate
+        is PickerRowState.Unavailable -> null
         PickerRowState.Loading -> null
     }
 
@@ -498,6 +563,13 @@ private fun CandidateRow(
                         else -> ""
                     }
                     contentDescription = "${row.providerInstanceLabel ?: candidate.providerName}, ${candidate.originalLabel}$stateLabel"
+                } else if (state is PickerRowState.Unavailable) {
+
+                    contentDescription = listOfNotNull(
+                        row.providerInstanceLabel ?: row.providerLabel,
+                        state.fileLabel,
+                        state.note,
+                    ).joinToString(", ")
                 }
             }
             .then(
@@ -560,8 +632,20 @@ private fun CandidateRow(
                 is PickerRowState.TimedOut -> Text("Timed out", style = InfusionTvScaleCalibration.Type.SourceRow, color = contentColor)
                 is PickerRowState.Failed -> Text("Failed: ${state.failure.message}", style = InfusionTvScaleCalibration.Type.SourceRow, color = contentColor)
                 is PickerRowState.ExternalLink -> Text("External link — opens in a browser", style = InfusionTvScaleCalibration.Type.SourceRow, color = contentColor)
+
+                is PickerRowState.Unavailable -> {
+                    Text(state.fileLabel, style = InfusionTvScaleCalibration.Type.SourceRow, color = contentColor)
+                    state.description?.let { description ->
+                        Text(description, style = InfusionTvScaleCalibration.Type.SourceRow, color = contentColor)
+                    }
+                    Text(state.note, style = InfusionTvScaleCalibration.Type.SourceRow, color = contentColor)
+                }
                 PickerRowState.Loading -> Text("Loading…", style = InfusionTvScaleCalibration.Type.SourceRow, color = contentColor)
                 else -> Unit
+            }
+
+            if (isLastPlayed) {
+                LastPlayedSourceIndicator(tint = lastPlayedIndicatorColor(focused, contentColor))
             }
         }
     }

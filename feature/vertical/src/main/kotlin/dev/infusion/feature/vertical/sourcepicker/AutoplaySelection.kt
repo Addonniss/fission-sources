@@ -1,6 +1,8 @@
 package dev.infusion.feature.vertical.sourcepicker
 
+import dev.infusion.core.domain.catalog.LastPlayedSource
 import dev.infusion.core.playback.api.SourceAutoplayPolicy
+import dev.infusion.feature.vertical.model.LastPlayedTabState
 import dev.infusion.feature.vertical.model.PickerRow
 import dev.infusion.feature.vertical.model.PickerRowState
 
@@ -11,6 +13,8 @@ data class AutoplaySelection(
 ) {
 
     val enabled: Boolean get() = policy.enabled
+
+    val preferJellyfinActive: Boolean get() = policy.usesPreferJellyfin && preferJellyfin
 }
 
 sealed interface AutoplayDecision {
@@ -30,13 +34,15 @@ object AutoplaySelector {
         allOrdered: List<PickerRow>,
         jellyfinTerminal: Boolean,
         complete: Boolean,
+        lastPlayedRecord: LastPlayedSource? = null,
+        lastPlayedLookupComplete: Boolean = false,
     ): AutoplayDecision {
         if (!plan.enabled) return AutoplayDecision.None
 
         val jellyfinId = plan.jellyfinSourceId
         val isJellyfin: (PickerRow) -> Boolean = { jellyfinId != null && it.providerKey == jellyfinId }
 
-        if (plan.preferJellyfin && jellyfinId != null) {
+        if (plan.preferJellyfinActive && jellyfinId != null) {
             val winner = selectionOrder.firstOrNull { isJellyfin(it) && isEligible(it) }
             if (winner != null) return AutoplayDecision.Winner(winner.key)
 
@@ -64,6 +70,46 @@ object AutoplaySelector {
                     if (winner != null) AutoplayDecision.Winner(winner.key) else AutoplayDecision.None
                 }
             }
+
+            SourceAutoplayPolicy.LAST_PLAYED -> decideLastPlayed(
+                selectionOrder = selectionOrder,
+                complete = complete,
+                lastPlayedRecord = lastPlayedRecord,
+                lastPlayedLookupComplete = lastPlayedLookupComplete,
+            )
+        }
+    }
+
+    private fun decideLastPlayed(
+        selectionOrder: List<PickerRow>,
+        complete: Boolean,
+        lastPlayedRecord: LastPlayedSource?,
+        lastPlayedLookupComplete: Boolean,
+    ): AutoplayDecision {
+
+        if (!lastPlayedLookupComplete) return AutoplayDecision.Wait
+        val record = lastPlayedRecord
+
+            ?: return AutoplayDecision.None
+
+        val rememberedRows = selectionOrder.filter { it.providerKey == record.sourceId }
+        val matched = LastPlayedMatcher.resolve(
+            record = record,
+            sourceRows = rememberedRows,
+            providerStatus = null,
+            resolutionComplete = complete,
+        ) as? LastPlayedTabState.Matched
+
+        val winner = matched?.candidate?.let { established ->
+            selectionOrder.firstOrNull { row ->
+                (row.state as? PickerRowState.Ready)?.candidate?.candidateId == established.candidateId
+            }
+        }
+        return when {
+            winner != null -> AutoplayDecision.Winner(winner.key)
+
+            complete -> AutoplayDecision.None
+            else -> AutoplayDecision.Wait
         }
     }
 

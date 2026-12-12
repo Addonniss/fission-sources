@@ -79,8 +79,45 @@ object DraftRequestCodec {
             if (kind.requiresTargetId && value != null) {
                 return Decoded.Invalid("$field.value", "this operation kind does not take a value")
             }
-            if (kind.requiresValue && targetId != null) {
-                return Decoded.Invalid("$field.targetId", "this operation kind does not take an item identity")
+
+            val isAddonInstall = family == ConfigFamily.ADDONS && kind == ConfigOperationKind.ADD
+            if (isAddonInstall) {
+                if (rowKey != ADDON_ADD_ROW_KEY) {
+                    return Decoded.Invalid(
+                        "$field.rowKey",
+                        "an add-on installation names the add-on row",
+                    )
+                }
+                val url = (value as? ConfigValue.Text)?.value
+                    ?: return Decoded.Invalid("$field.value", "an add-on installation submits a manifest URL")
+                if (targetId == null) {
+                    return Decoded.Invalid(
+                        "$field.targetId",
+                        "an add-on installation carries the identity derived from its manifest URL",
+                    )
+                }
+                if (!AddonInstallIdentity.matches(targetId, url)) {
+                    return Decoded.Invalid(
+                        "$field.targetId",
+                        "an add-on installation identity is derived from the URL it submits",
+                    )
+                }
+            }
+            if (kind.requiresValue && targetId != null && !isAddonInstall) {
+
+                val carriesItsOwnIdentity =
+                    family == ConfigFamily.HOME &&
+                        kind == ConfigOperationKind.ADD &&
+                        rowKey == WIDGET_ADD_ROW_KEY
+                if (!carriesItsOwnIdentity) {
+                    return Decoded.Invalid("$field.targetId", "this operation kind does not take an item identity")
+                }
+                if ((value as? ConfigValue.Text)?.value != targetId) {
+                    return Decoded.Invalid(
+                        "$field.targetId",
+                        "a widget creation identity is its own source",
+                    )
+                }
             }
 
             val operation = ConfigOperation(
@@ -191,4 +228,8 @@ object DraftRequestCodec {
     private val VALUE_FIELDS: Set<String> = setOf("kind", "flag", "number", "text", "ids")
     private val ROW_KEY: Regex = Regex("[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
     private val SAFE_NAME: Regex = Regex("[A-Za-z0-9_]{1,32}")
+
+    private const val WIDGET_ADD_ROW_KEY: String = "widget"
+
+    private const val ADDON_ADD_ROW_KEY: String = "addon"
 }

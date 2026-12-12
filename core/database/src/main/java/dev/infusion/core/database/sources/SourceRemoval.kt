@@ -47,6 +47,8 @@ class SourceRemoval(
             playSessionContextDao.deleteBySource(sourceId)
             candidateHandoffStore.clearForSource(SourceId.fromString(sourceId))
 
+            database.lastPlayedSourceDao().deleteBySource(sourceId)
+
             var deletedItems = 0
             var deletedAssets = 0
             var deletedAvailability = 0
@@ -107,6 +109,8 @@ class SourceRemoval(
 
             playSessionContextDao.deleteBySource(sourceId)
             candidateHandoffStore.clearForSource(SourceId.fromString(sourceId))
+
+            database.lastPlayedSourceDao().deleteBySource(sourceId)
 
             var deletedEvents = 0
             var deletedStates = 0

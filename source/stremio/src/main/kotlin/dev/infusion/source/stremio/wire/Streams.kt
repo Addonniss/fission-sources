@@ -20,6 +20,10 @@ sealed class StremioStreamCandidate {
         val description: String?,
         val subtitles: List<StremioSubtitle>,
         val videoSizeBytes: Long? = null,
+
+        val videoHash: String? = null,
+        val bingeGroup: String? = null,
+        val filename: String? = null,
     ) : StremioStreamCandidate()
 
     data class External(
@@ -89,6 +93,10 @@ object StreamsParser {
 
     internal const val MAX_VIDEO_SIZE_BYTES = 1L shl 50
 
+    private const val BEHAVIOR_HINTS_KEY = "behaviorHints"
+
+    internal const val MAX_IDENTITY_HINT_BYTES = 512
+
     private fun boundedVideoSize(o: JsonValue.Obj): Long? {
         val hints = o.fields["behaviorHints"] as? JsonValue.Obj ?: return null
         val bytes = when (val v = hints.fields["videoSize"]) {
@@ -97,6 +105,15 @@ object StreamsParser {
             else -> return null
         }
         return bytes.takeIf { it in 1..MAX_VIDEO_SIZE_BYTES }
+    }
+
+    private fun boundedIdentityHint(o: JsonValue.Obj, key: String): String? {
+        val hints = o.fields[BEHAVIOR_HINTS_KEY] as? JsonValue.Obj ?: return null
+        val value = (hints.fields[key] as? JsonValue.Str)?.value ?: return null
+        if (value.isEmpty()) return null
+        if (value.toByteArray(Charsets.UTF_8).size > MAX_IDENTITY_HINT_BYTES) return null
+        if (value.any { it.isISOControl() }) return null
+        return value
     }
 
     private fun boundedDescription(o: JsonValue.Obj, maxBytes: Int, label: String): String? {
@@ -181,6 +198,10 @@ object StreamsParser {
                         subtitles = subtitles,
 
                         videoSizeBytes = boundedVideoSize(o),
+
+                        videoHash = boundedIdentityHint(o, "videoHash"),
+                        bingeGroup = boundedIdentityHint(o, "bingeGroup"),
+                        filename = boundedIdentityHint(o, "filename"),
                     ),
                 )
             }

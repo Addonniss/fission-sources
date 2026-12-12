@@ -6,8 +6,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class AddonManagementStateHolder(
     private val port: AddonManagementPort,
@@ -18,19 +21,40 @@ class AddonManagementStateHolder(
     private val _state = MutableStateFlow(AddonManagementUiState())
     val state: StateFlow<AddonManagementUiState> = _state.asStateFlow()
 
+    private val catalogReadLock = Mutex()
+
     init {
 
         scope.launch(ioDispatcher) {
             port.repositoryStateFlow().collect { repositoryState ->
-                val viewer = port.viewerProfile()
-                val primary = port.primaryProfile()
-                val catalog = port.catalogEntries(viewer, primary)
-                _state.update { current ->
-                    current.copy(
-                        viewerProfileId = viewer.profileId,
-                        repositoryState = repositoryState,
-                        catalog = catalog,
-                    )
+                catalogReadLock.withLock {
+                    val viewer = port.viewerProfile()
+                    val primary = port.primaryProfile()
+                    val catalog = port.catalogEntries(viewer, primary)
+                    _state.update { current ->
+                        current.copy(
+                            viewerProfileId = viewer.profileId,
+                            repositoryState = repositoryState,
+                            catalog = catalog,
+                        )
+                    }
+                }
+            }
+        }
+
+        scope.launch(ioDispatcher) {
+            port.catalogPreferenceChanges().conflate().collect {
+                catalogReadLock.withLock {
+                    val viewer = port.viewerProfile()
+                    val primary = port.primaryProfile()
+                    val catalog = port.catalogEntries(viewer, primary)
+
+                    _state.update { current ->
+                        current.copy(
+                            viewerProfileId = viewer.profileId,
+                            catalog = catalog,
+                        )
+                    }
                 }
             }
         }
@@ -39,16 +63,18 @@ class AddonManagementStateHolder(
 
     fun refreshList() {
         scope.launch(ioDispatcher) {
-            val viewer = port.viewerProfile()
-            val primary = port.primaryProfile()
-            val repositoryState = readyMapped(viewer, primary)
-            val catalog = port.catalogEntries(viewer, primary)
-            _state.update { current ->
-                current.copy(
-                    viewerProfileId = viewer.profileId,
-                    repositoryState = repositoryState,
-                    catalog = catalog,
-                )
+            catalogReadLock.withLock {
+                val viewer = port.viewerProfile()
+                val primary = port.primaryProfile()
+                val repositoryState = readyMapped(viewer, primary)
+                val catalog = port.catalogEntries(viewer, primary)
+                _state.update { current ->
+                    current.copy(
+                        viewerProfileId = viewer.profileId,
+                        repositoryState = repositoryState,
+                        catalog = catalog,
+                    )
+                }
             }
         }
     }
@@ -191,18 +217,20 @@ class AddonManagementStateHolder(
         }
     }
 
-    private fun refreshAfterInstall(phase: AddonInstallPhase) {
-        val viewer = port.viewerProfile()
-        val primary = port.primaryProfile()
+    private suspend fun refreshAfterInstall(phase: AddonInstallPhase) {
+        catalogReadLock.withLock {
+            val viewer = port.viewerProfile()
+            val primary = port.primaryProfile()
 
-        val repositoryState = AddonManagementRepositoryState.Ready(port.listVisibleAddons(viewer, primary))
-        val catalog = port.catalogEntries(viewer, primary)
-        _state.update { current ->
-            current.copy(
-                installPhase = phase,
-                repositoryState = repositoryState,
-                catalog = catalog,
-            )
+            val repositoryState = AddonManagementRepositoryState.Ready(port.listVisibleAddons(viewer, primary))
+            val catalog = port.catalogEntries(viewer, primary)
+            _state.update { current ->
+                current.copy(
+                    installPhase = phase,
+                    repositoryState = repositoryState,
+                    catalog = catalog,
+                )
+            }
         }
     }
 
@@ -397,20 +425,22 @@ class AddonManagementStateHolder(
 
     private fun refreshList(actionMessage: String? = null, operation: Pair<String, AddonItemOperation>? = null) {
         scope.launch(ioDispatcher) {
-            val viewer = port.viewerProfile()
-            val primary = port.primaryProfile()
-            val repositoryState = readyMapped(viewer, primary)
-            val catalog = port.catalogEntries(viewer, primary)
-            _state.update { current ->
-                current.copy(
-                    viewerProfileId = viewer.profileId,
-                    repositoryState = repositoryState,
-                    catalog = catalog,
-                    actionMessage = actionMessage,
-                    itemOperations = operation?.let { (id, op) ->
-                        current.itemOperations + (id to op)
-                    } ?: current.itemOperations,
-                )
+            catalogReadLock.withLock {
+                val viewer = port.viewerProfile()
+                val primary = port.primaryProfile()
+                val repositoryState = readyMapped(viewer, primary)
+                val catalog = port.catalogEntries(viewer, primary)
+                _state.update { current ->
+                    current.copy(
+                        viewerProfileId = viewer.profileId,
+                        repositoryState = repositoryState,
+                        catalog = catalog,
+                        actionMessage = actionMessage,
+                        itemOperations = operation?.let { (id, op) ->
+                            current.itemOperations + (id to op)
+                        } ?: current.itemOperations,
+                    )
+                }
             }
         }
     }

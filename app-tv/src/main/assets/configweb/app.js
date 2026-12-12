@@ -25,11 +25,15 @@
   var original = {};
 
   var orderEdits = {};
-  var catalogOrderScope = null;
-  var collectionOrderScope = null;
+  var discoverAddonScope = null;
+  var collectionPageScope = null;
   var widgetAddDestination = null;
   var widgetAddKind = null;
   var widgetAddItem = null;
+
+  var widgetAddReplaced = null;
+
+  var addonAddReplaced = null;
   var pollTimer = null;
   var pollDelay = 400;
   var pollActive = false;
@@ -209,15 +213,17 @@
   }
 
   function renderTabs() {
-    var order = ['general', 'playback', 'ratings', 'addons', 'home', 'collections'];
+    var order = ['general', 'playback', 'home', 'ratings', 'addons', 'discover', 'content', 'collections'];
     var labels = {
-      general: 'General', playback: 'Playback', ratings: 'Ratings',
-      addons: 'Add-ons', home: 'Home', collections: 'Collections'
+      general: 'General', playback: 'Playback', home: 'Home', ratings: 'Ratings',
+      addons: 'Add-ons', discover: 'Discover', content: 'Widget Builder', collections: 'Collections'
     };
     var available = {};
     (snapshot.families || []).forEach(function (f) { available[f.family] = true; });
     available.addons = true;
     available.home = true;
+    available.discover = true;
+    available.content = true;
     available.collections = true;
     tabs = order.filter(function (id) { return available[id]; }).map(function (id) {
       return { id: id, label: labels[id] };
@@ -244,7 +250,10 @@
     panel.textContent = '';
     if (!snapshot) return;
     if (activeTab === 'addons') return renderAddons(panel);
-    if (activeTab === 'home') return renderHome(panel);
+
+    if (activeTab === 'discover') return renderDiscover(panel);
+
+    if (activeTab === 'content') return renderWidgetBuilder(panel);
     if (activeTab === 'collections') return renderCollections(panel);
     var family = (snapshot.families || []).filter(function (f) { return f.family === activeTab; })[0];
     if (!family) {
@@ -388,71 +397,141 @@
     updateReview();
   }
 
+  var ADDON_IDENTITY_PREFIX = 'sha256:';
+  var ADDON_IDENTITY_HEX = 24;
+
+  var SHA256_K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ];
+
+  function rotr32(value, bits) {
+    return (value >>> bits) | (value << (32 - bits));
+  }
+
+  function utf8Bytes(text) {
+    return new TextEncoder().encode(text);
+  }
+
+  function sha256Hex(text) {
+    var bytes = utf8Bytes(String(text));
+    var length = bytes.length;
+    var padded = new Uint8Array(Math.ceil((length + 9) / 64) * 64);
+    padded.set(bytes);
+    padded[length] = 0x80;
+    var view = new DataView(padded.buffer);
+    var bitsHigh = Math.floor((length * 8) / 4294967296);
+    var bitsLow = (length * 8) % 4294967296;
+    view.setUint32(padded.length - 8, bitsHigh, false);
+    view.setUint32(padded.length - 4, bitsLow, false);
+
+    var h0 = 0x6a09e667;
+    var h1 = 0xbb67ae85;
+    var h2 = 0x3c6ef372;
+    var h3 = 0xa54ff53a;
+    var h4 = 0x510e527f;
+    var h5 = 0x9b05688c;
+    var h6 = 0x1f83d9ab;
+    var h7 = 0x5be0cd19;
+    var w = new Array(64);
+
+    for (var offset = 0; offset < padded.length; offset += 64) {
+      for (var i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
+      for (i = 16; i < 64; i++) {
+        var s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+        var s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+      }
+      var a = h0;
+      var b = h1;
+      var c = h2;
+      var d = h3;
+      var e = h4;
+      var f = h5;
+      var g = h6;
+      var h = h7;
+      for (i = 0; i < 64; i++) {
+        var S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+        var ch = (e & f) ^ (~e & g);
+        var t1 = (h + S1 + ch + SHA256_K[i] + w[i]) | 0;
+        var S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+        var maj = (a & b) ^ (a & c) ^ (b & c);
+        var t2 = (S0 + maj) | 0;
+        h = g;
+        g = f;
+        f = e;
+        e = (d + t1) | 0;
+        d = c;
+        c = b;
+        b = a;
+        a = (t1 + t2) | 0;
+      }
+      h0 = (h0 + a) | 0;
+      h1 = (h1 + b) | 0;
+      h2 = (h2 + c) | 0;
+      h3 = (h3 + d) | 0;
+      h4 = (h4 + e) | 0;
+      h5 = (h5 + f) | 0;
+      h6 = (h6 + g) | 0;
+      h7 = (h7 + h) | 0;
+    }
+
+    var words = [h0, h1, h2, h3, h4, h5, h6, h7];
+    var hex = '';
+    for (var index = 0; index < words.length; index++) {
+      var word = words[index] >>> 0;
+      hex += ('00000000' + word.toString(16)).slice(-8);
+    }
+    return hex;
+  }
+
+  function addonInstallIdentity(manifestUrl) {
+    return ADDON_IDENTITY_PREFIX + sha256Hex(manifestUrl).slice(0, ADDON_IDENTITY_HEX);
+  }
+
+  function addonOrigin(text) {
+    var raw = String(text || '').trim();
+    if (!raw) return 'link hidden';
+    try {
+      var parsed = new URL(raw);
+      if (!parsed.protocol || !parsed.hostname) return 'link hidden';
+      return parsed.protocol + '//' + parsed.host;
+    } catch (error) {
+      return 'link hidden';
+    }
+  }
+
+  var ADDONS_GROUP = 'Installed add-ons';
+  var ADDON_QUEUE_GROUP = 'Queued installations';
+  var ADDON_ADD_GROUP = 'Add an add-on';
+  var ADDON_QUEUE_EMPTY = 'No add-ons are queued yet — add a manifest URL to queue an installation.';
+  var ADDON_QUEUE_NOTE = 'Each queued add-on is installed only after you confirm once on the TV, and each reports its own outcome.';
+  var ADDON_ALREADY_QUEUED =
+    'Already queued — that manifest URL was already queued, so adding it again replaced that queued ' +
+    'installation instead of queueing a second one.';
+
+  var ADDON_MEMBERSHIP_BLOCKS_ORDER =
+    'A review that queues an installation or a removal cannot also change the installed order: the order ' +
+    'must name every installed add-on exactly once, which is not true of this review. Confirm this change ' +
+    'first, then reorder.';
+
+  var ADDON_ORDER_APPLIES_FIRST =
+    'Your review also carries an installed order. It is applied first, so it names the add-ons installed ' +
+    'now; the queued installation or removal is applied after it.';
+
   function renderAddons(panel) {
     var addons = snapshot.addons || [];
-    var group = document.createElement('div');
-    group.className = 'group';
-    var heading = document.createElement('h3');
-    heading.textContent = 'Installed add-ons';
-    group.appendChild(heading);
-
-    if (!addons.length) group.appendChild(emptyLine('No add-ons are installed.'));
-
-    addons.forEach(function (addon) {
-      var row = document.createElement('div');
-      row.className = 'row';
-      var labelBox = document.createElement('div');
-      labelBox.className = 'label';
-      var title = document.createElement('span');
-      title.className = 'title';
-      title.textContent = addon.name || addon.addonId;
-      labelBox.appendChild(title);
-      var sub = document.createElement('span');
-      sub.className = 'sub';
-
-      sub.textContent = (addon.origin || 'link hidden') + (addon.enabled ? '' : ' · disabled');
-      labelBox.appendChild(sub);
-      row.appendChild(labelBox);
-
-      var actions = document.createElement('div');
-      actions.className = 'item-actions';
-
-      var toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.textContent = addon.enabled ? 'Disable' : 'Enable';
-      toggle.addEventListener('click', function () {
-        addItem({
-          family: 'addons',
-          kind: addon.enabled ? 'disable' : 'enable',
-          rowKey: ROW.addon,
-          targetId: addon.addonId
-        });
-      });
-      actions.appendChild(toggle);
-
-      if (addon.managed) {
-        var remove = document.createElement('button');
-        remove.type = 'button';
-        remove.className = 'danger';
-        remove.textContent = 'Remove';
-        remove.addEventListener('click', function () {
-          addItem({ family: 'addons', kind: 'remove', rowKey: ROW.addon, targetId: addon.addonId });
-        });
-        actions.appendChild(remove);
-      }
-      row.appendChild(actions);
-      group.appendChild(row);
-
-      (addon.catalogs || []).forEach(function (catalog) {
-        group.appendChild(discoverRow(addon, catalog));
-      });
-    });
-    panel.appendChild(group);
 
     var add = document.createElement('div');
     add.className = 'group';
     var addHeading = document.createElement('h3');
-    addHeading.textContent = 'Add an add-on';
+    addHeading.textContent = ADDON_ADD_GROUP;
     add.appendChild(addHeading);
     var form = document.createElement('div');
     form.className = 'add-form';
@@ -462,277 +541,602 @@
     url.setAttribute('aria-label', 'Add-on manifest URL');
     var submit = document.createElement('button');
     submit.type = 'button';
-    submit.textContent = 'Add';
+    submit.textContent = 'Add to queue';
     submit.addEventListener('click', function () {
       var value = url.value.trim();
       if (!value) return;
-      addItem({
-        family: 'addons',
-        kind: 'add',
-        rowKey: ROW.addon,
-        value: { kind: 'text', text: value }
-      });
+      addonAddReplaced = queueAddonInstall(value) ? value : null;
       url.value = '';
+      render();
     });
     form.appendChild(url);
     form.appendChild(submit);
     add.appendChild(form);
     var note = document.createElement('p');
     note.className = 'help';
-    note.textContent = 'The add-on is reviewed and installed only after you confirm on the TV.';
+    note.textContent = 'Adding a manifest URL queues the installation. Nothing is installed until you ' +
+      'review your changes and confirm once on the TV.';
     add.appendChild(note);
+    if (addonAddReplaced !== null && isAddonInstallQueued(addonInstallIdentity(addonAddReplaced))) {
+      var replacedNote = document.createElement('p');
+      replacedNote.className = 'help';
+      replacedNote.textContent = ADDON_ALREADY_QUEUED;
+      add.appendChild(replacedNote);
+    }
     panel.appendChild(add);
 
-    panel.appendChild(orderGroup(
-      'Order',
-      addons.map(function (a) { return { id: a.addonId, label: a.name || a.addonId }; }),
-      'addons',
-      ROW.installedOrder,
-      'addons|installed'
-    ));
+    var queue = document.createElement('div');
+    queue.className = 'group';
+    var queueHeading = document.createElement('h3');
+    queueHeading.textContent = ADDON_QUEUE_GROUP;
+    queue.appendChild(queueHeading);
+    var queued = pendingAddonInstalls();
+    if (!queued.length) {
+      queue.appendChild(emptyLine(ADDON_QUEUE_EMPTY));
+    }
 
-    panel.appendChild(catalogOrderGroup(addons));
-  }
+    var queuedOrigins = queued.map(function (operation) { return addonOrigin(operationText(operation)); });
+    var queuedOrdinals = [];
+    queuedOrigins.forEach(function (origin, index) {
+      var seen = 0;
+      for (var previous = 0; previous <= index; previous++) {
+        if (queuedOrigins[previous] === origin) seen += 1;
+      }
+      queuedOrdinals.push({ ordinal: seen, total: queuedOrigins.filter(function (candidate) { return candidate === origin; }).length });
+    });
+    queued.forEach(function (operation, index) {
+      var origin = queuedOrigins[index];
+      var position = queuedOrdinals[index];
+      var title = 'Queued: install ' + origin + (position.total > 1 ? ' (#' + position.ordinal + ')' : '');
+      var line = document.createElement('div');
+      line.className = 'row';
+      var labelBox = document.createElement('div');
+      labelBox.className = 'label';
+      var titleNode = document.createElement('span');
+      titleNode.className = 'title';
+      titleNode.textContent = title;
+      labelBox.appendChild(titleNode);
+      var sub = document.createElement('span');
+      sub.className = 'sub';
+      sub.textContent = 'Not installed yet — applies after you confirm on the TV.';
+      labelBox.appendChild(sub);
+      line.appendChild(labelBox);
+      var actions = document.createElement('div');
+      actions.className = 'item-actions';
+      var discard = document.createElement('button');
+      discard.type = 'button';
+      discard.textContent = 'Discard';
+      discard.setAttribute('aria-label', 'Discard the queued installation from ' + origin);
+      discard.addEventListener('click', function () { discardAddonInstall(operation.targetId); });
+      actions.appendChild(discard);
+      line.appendChild(actions);
+      queue.appendChild(line);
+    });
+    if (queued.length) queue.appendChild(noteLine(ADDON_QUEUE_NOTE));
+    panel.appendChild(queue);
 
-  function catalogOrderGroup(addons) {
-    var sortable = addons.filter(function (a) { return (a.catalogs || []).length > 1; });
-    var box = document.createElement('div');
-    box.className = 'group';
+    var group = document.createElement('div');
+    group.className = 'group';
     var heading = document.createElement('h3');
-    heading.textContent = 'Discover order';
-    box.appendChild(heading);
+    heading.textContent = ADDONS_GROUP;
+    group.appendChild(heading);
     var hint = document.createElement('p');
     hint.className = 'help';
-    hint.textContent = 'Only one add-on\u2019s catalog order can be in a review at a time.';
-    box.appendChild(hint);
-    if (!sortable.length) {
-      box.appendChild(emptyLine('No add-on has more than one catalog.'));
-      return box;
+    hint.textContent = 'Position 1 is highest priority. Change an add-on\u2019s priority with Up or Down, ' +
+      'then review the change on the TV.';
+    group.appendChild(hint);
+
+    if (!addons.length) group.appendChild(emptyLine('No add-ons are installed.'));
+
+    var items = addons.map(function (addon) {
+      return { id: addon.addonId, label: addon.name || addon.addonId, addon: addon };
+    });
+    var ordered = completeOrder(items, 'addons|installed');
+    var membershipQueued = queuedAddonMembership();
+    var reorderable = ordered.length > 1;
+    var byId = {};
+    items.forEach(function (item) { byId[item.id] = item; });
+    ordered.forEach(function (id, index) {
+      var item = byId[id] || { id: id, label: id, addon: { addonId: id } };
+      group.appendChild(installedAddonRow(item, index, ordered, reorderable, membershipQueued));
+    });
+    if (addons.length === 1) {
+      group.appendChild(emptyLine('A single add-on has no installed order to change.'));
     }
-    var selected = sortable.filter(function (a) { return a.addonId === catalogOrderScope; })[0] || sortable[0];
-    catalogOrderScope = selected.addonId;
-    box.appendChild(scopeSelect(
-      'Add-on',
-      sortable.map(function (a) { return { id: a.addonId, label: a.name || a.addonId }; }),
-      selected.addonId,
-      function (value) { catalogOrderScope = value; render(); }
-    ));
-    var items = (selected.catalogs || []).slice()
-      .sort(function (a, b) { return a.position - b.position; })
-      .map(function (catalog) {
-        return { id: catalogIdentity(selected.addonId, catalog), label: catalog.name || catalog.catalogId };
-      });
-    var scopeKey = 'addons|catalog|' + selected.addonId;
-    if (items.length < 2) {
-      box.appendChild(emptyLine('This add-on has one catalog, so there is nothing to reorder.'));
-      return box;
+    if (membershipQueued) {
+      group.appendChild(noteLine(
+        pendingInstalledOrder() ? ADDON_ORDER_APPLIES_FIRST : ADDON_MEMBERSHIP_BLOCKS_ORDER
+      ));
     }
-    box.appendChild(orderList(items, 'addons', ROW.catalogOrder, scopeKey));
-    if (orderEditExcluded(scopeKey, 'addons', ROW.catalogOrder)) {
-      box.appendChild(emptyLine('Not in this review: another add-on\u2019s catalog order is.'));
-    }
-    return box;
+    panel.appendChild(group);
   }
 
-  function discoverRow(addon, catalog) {
+  function noteLine(text) {
+    var line = document.createElement('p');
+    line.className = 'help';
+    line.textContent = text;
+    return line;
+  }
+
+  function operationText(operation) {
+    return operation && operation.value && operation.value.kind === 'text' ? operation.value.text : '';
+  }
+
+  function pendingAddonInstalls() {
+    return operations.filter(function (op) {
+      return op.family === 'addons' && op.kind === 'add' && op.rowKey === ROW.addon;
+    });
+  }
+
+  function isAddonInstallQueued(identity) {
+    return pendingAddonInstalls().some(function (op) { return op.targetId === identity; });
+  }
+
+  function queueAddonInstall(manifestUrl) {
+    var identity = addonInstallIdentity(manifestUrl);
+    var replaced = isAddonInstallQueued(identity);
+    addItem({
+      family: 'addons',
+      kind: 'add',
+      rowKey: ROW.addon,
+      targetId: identity,
+      value: { kind: 'text', text: manifestUrl }
+    });
+    return replaced;
+  }
+
+  function discardAddonInstall(identity) {
+    operations = operations.filter(function (op) {
+      return !(op.family === 'addons' && op.kind === 'add' && op.rowKey === ROW.addon &&
+        op.targetId === identity);
+    });
+    addonAddReplaced = null;
+    updateReview();
+    render();
+  }
+
+  function queuedAddonMembership() {
+    var found = null;
+    operations.forEach(function (op) {
+      if (op.family !== 'addons' || op.rowKey !== ROW.addon) return;
+      if (op.kind === 'add') found = 'add';
+      else if (op.kind === 'remove') found = 'remove';
+    });
+    return found;
+  }
+
+  function pendingInstalledOrder() {
+    return operations.some(function (op) {
+      return op.family === 'addons' && op.kind === 'reorder' && op.rowKey === ROW.installedOrder;
+    });
+  }
+
+  function installedAddonRow(item, index, ordered, reorderable, membershipQueued) {
+    var addon = item.addon || {};
+    var addonId = addon.addonId || item.id;
     var row = document.createElement('div');
     row.className = 'row';
     var labelBox = document.createElement('div');
     labelBox.className = 'label';
     var title = document.createElement('span');
     title.className = 'title';
-    title.textContent = catalog.name || catalog.catalogId;
+    title.textContent = (index + 1) + '. ' + item.label;
     labelBox.appendChild(title);
+    var sub = document.createElement('span');
+    sub.className = 'sub';
+
+    sub.textContent = (addon.origin || 'link hidden') + (addon.enabled === false ? ' · disabled' : '');
+    labelBox.appendChild(sub);
+
+    var queued = queuedAddonLifecycle(addonId);
+    var enabled = queued === 'enable' || queued === 'disable' ? queued === 'enable' : addon.enabled !== false;
+    if (queued) {
+      var queuedNote = document.createElement('span');
+      queuedNote.className = 'sub';
+      queuedNote.textContent = queued === 'remove'
+        ? 'Queued: removal — applies after you confirm on the TV.'
+        : 'Queued: ' + (enabled ? 'enabled' : 'disabled') + ' — applies after you confirm on the TV.';
+      labelBox.appendChild(queuedNote);
+    }
+    row.appendChild(labelBox);
+
+    var actions = document.createElement('div');
+    actions.className = 'item-actions';
+
+    if (reorderable && !membershipQueued) {
+      var up = document.createElement('button');
+      up.type = 'button';
+      up.textContent = 'Up';
+      up.disabled = index === 0;
+      up.addEventListener('click', function () {
+        move('addons', ROW.installedOrder, ordered, index, -1, 'addons|installed');
+      });
+      var down = document.createElement('button');
+      down.type = 'button';
+      down.textContent = 'Down';
+      down.disabled = index === ordered.length - 1;
+      down.addEventListener('click', function () {
+        move('addons', ROW.installedOrder, ordered, index, 1, 'addons|installed');
+      });
+      actions.appendChild(up);
+      actions.appendChild(down);
+    }
+
+    var toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.textContent = enabled ? 'Disable' : 'Enable';
+    toggle.addEventListener('click', function () {
+
+      operations = operations.filter(function (op) {
+        return !(op.family === 'addons' && op.rowKey === ROW.addon && op.targetId === addonId &&
+          (op.kind === 'enable' || op.kind === 'disable'));
+      });
+      addItem({
+        family: 'addons',
+        kind: enabled ? 'disable' : 'enable',
+        rowKey: ROW.addon,
+        targetId: addonId
+      });
+      render();
+    });
+
+    if (queued !== 'remove') actions.appendChild(toggle);
+
+    if (addon.managed) {
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'danger';
+      remove.textContent = 'Remove';
+      remove.addEventListener('click', function () {
+        addItem({ family: 'addons', kind: 'remove', rowKey: ROW.addon, targetId: addonId });
+        render();
+      });
+      actions.appendChild(remove);
+    }
+    row.appendChild(actions);
+    return row;
+  }
+
+  function queuedAddonLifecycle(addonId) {
+    var found = null;
+    operations.forEach(function (op) {
+      if (op.family === 'addons' && op.rowKey === ROW.addon && op.targetId === addonId) found = op.kind;
+    });
+    return found;
+  }
+
+  function renderDiscover(panel) {
+    var addons = snapshot.addons || [];
+
+    var eligible = addons.filter(function (addon) { return (addon.catalogs || []).length >= 1; });
+    var box = document.createElement('div');
+    box.className = 'group';
+    var heading = document.createElement('h3');
+    heading.textContent = 'Discover catalogs';
+    box.appendChild(heading);
+    var hint = document.createElement('p');
+    hint.className = 'help';
+    hint.textContent = 'Choose an add-on to manage the catalogs it shows in Discover. Hiding a catalog ' +
+      'here does not disable its add-on, its sources or its subtitles.';
+    box.appendChild(hint);
+
+    if (!eligible.length) {
+      box.appendChild(emptyLine('No installed add-on exposes a catalog to Discover.'));
+      panel.appendChild(box);
+      return;
+    }
+
+    var selected = eligible.filter(function (addon) { return addon.addonId === discoverAddonScope; })[0] || eligible[0];
+    discoverAddonScope = selected.addonId;
+    var catalogs = (selected.catalogs || []).slice()
+      .sort(function (a, b) { return a.position - b.position; });
+
+    var selector = scopeSelect(
+      'Add-on',
+      eligible.map(function (addon) { return { id: addon.addonId, label: addon.name || addon.addonId }; }),
+      discoverAddonScope,
+      function (value) { discoverAddonScope = value; render(); }
+    );
+    var selectorLabel = selector.querySelector('.label');
+    if (selectorLabel) {
+      var count = document.createElement('span');
+      count.className = 'sub';
+      count.textContent = catalogs.length === 1 ? '1 catalog' : catalogs.length + ' catalogs';
+      selectorLabel.appendChild(count);
+    }
+    box.appendChild(selector);
+
+    var orderHint = document.createElement('p');
+    orderHint.className = 'help';
+    orderHint.textContent = 'Only one add-on\u2019s catalog order can be in a review at a time.';
+    box.appendChild(orderHint);
+
+    var scopeKey = 'addons|catalog|' + selected.addonId;
+    var pendingOrder = pendingOrderIds('addons', ROW.catalogOrder);
+    var pendingScope = pendingOrder ? scopeOfOrder(pendingOrder, ROW.catalogOrder) : null;
+    if (pendingScope && pendingScope !== scopeKey) {
+      var carried = eligible.filter(function (addon) {
+        return 'addons|catalog|' + addon.addonId === pendingScope;
+      })[0];
+      var carriedNote = document.createElement('p');
+      carriedNote.className = 'help';
+      carriedNote.textContent = 'This review carries the catalog order for ' +
+        (carried ? (carried.name || carried.addonId) : 'another add-on') + '. Ordering this add-on replaces it.';
+      box.appendChild(carriedNote);
+    }
+
+    var items = catalogs.map(function (catalog) {
+      return {
+        id: catalogIdentity(selected.addonId, catalog),
+        label: catalog.name || catalog.catalogId,
+        catalog: catalog
+      };
+    });
+    var byId = {};
+    items.forEach(function (item) { byId[item.id] = item; });
+    var ordered = completeOrder(items, scopeKey);
+    var reorderable = ordered.length > 1;
+    ordered.forEach(function (id, index) {
+      var item = byId[id] || { id: id, label: id, catalog: { catalogType: '', catalogId: id, visibleInDiscover: true } };
+      box.appendChild(catalogDiscoverRow(item, index, ordered, reorderable, scopeKey));
+    });
+    if (catalogs.length === 1) {
+      box.appendChild(emptyLine('This add-on has one catalog, so there is nothing to reorder.'));
+    }
+    if (orderEditExcluded(scopeKey, 'addons', ROW.catalogOrder)) {
+      box.appendChild(emptyLine('Not in this review: another add-on\u2019s catalog order is.'));
+    }
+    panel.appendChild(box);
+  }
+
+  function catalogDiscoverRow(item, index, ordered, reorderable, scopeKey) {
+    var catalog = item.catalog || {};
+    var line = document.createElement('div');
+    line.className = 'row';
+    var labelBox = document.createElement('div');
+    labelBox.className = 'label';
+    var title = document.createElement('span');
+    title.className = 'title';
+    title.textContent = (index + 1) + '. ' + item.label;
+    labelBox.appendChild(title);
+
+    var queued = queuedCatalogVisibility(item.id);
+    var visible = queued ? queued === 'enable' : catalog.visibleInDiscover !== false;
     var sub = document.createElement('span');
     sub.className = 'sub';
     sub.textContent = 'Show in Discover';
     labelBox.appendChild(sub);
-    row.appendChild(labelBox);
+    if (queued) {
+      var queuedNote = document.createElement('span');
+      queuedNote.className = 'sub';
+      queuedNote.textContent = 'Queued: ' + (visible ? 'shown' : 'hidden') +
+        ' — applies after you confirm on the TV.';
+      labelBox.appendChild(queuedNote);
+    }
+    line.appendChild(labelBox);
+
     var actions = document.createElement('div');
     actions.className = 'item-actions';
+    if (reorderable) {
+      var up = document.createElement('button');
+      up.type = 'button';
+      up.textContent = 'Up';
+      up.disabled = index === 0;
+      up.addEventListener('click', function () {
+        move('addons', ROW.catalogOrder, ordered, index, -1, scopeKey);
+      });
+      var down = document.createElement('button');
+      down.type = 'button';
+      down.textContent = 'Down';
+      down.disabled = index === ordered.length - 1;
+      down.addEventListener('click', function () {
+        move('addons', ROW.catalogOrder, ordered, index, 1, scopeKey);
+      });
+      actions.appendChild(up);
+      actions.appendChild(down);
+    }
     var toggle = document.createElement('button');
     toggle.type = 'button';
-    toggle.textContent = catalog.visibleInDiscover ? 'Hide' : 'Show';
+    toggle.textContent = visible ? 'Hide' : 'Show';
     toggle.addEventListener('click', function () {
+
+      operations = operations.filter(function (op) {
+        return !(op.family === 'addons' && op.rowKey === ROW.catalogDiscover && op.targetId === item.id);
+      });
       addItem({
         family: 'addons',
-        kind: catalog.visibleInDiscover ? 'disable' : 'enable',
+        kind: visible ? 'disable' : 'enable',
         rowKey: ROW.catalogDiscover,
-        targetId: catalogIdentity(addon.addonId, catalog)
+        targetId: item.id
       });
+      render();
     });
     actions.appendChild(toggle);
-    row.appendChild(actions);
-    return row;
+    line.appendChild(actions);
+    return line;
+  }
+
+  function queuedCatalogVisibility(id) {
+    var found = null;
+    operations.forEach(function (op) {
+      if (op.family === 'addons' && op.rowKey === ROW.catalogDiscover && op.targetId === id) found = op.kind;
+    });
+    return found;
   }
 
   function catalogIdentity(addonId, catalog) {
     return [addonId, catalog.catalogType, catalog.catalogId].join('|');
   }
 
-  function renderHome(panel) {
+  function renderWidgetBuilder(panel) {
     var home = snapshot.home || { catalogs: [], widgets: [] };
+    panel.appendChild(widgetAddGroup(home));
+    widgetGroups(home).forEach(function (group) { panel.appendChild(group); });
+  }
 
-    var catalogs = document.createElement('div');
-    catalogs.className = 'group';
-    var catalogsHeading = document.createElement('h3');
-    catalogsHeading.textContent = 'Home catalogs';
-    catalogs.appendChild(catalogsHeading);
-    if (!(home.catalogs || []).length) catalogs.appendChild(emptyLine('No Home catalogs.'));
-    (home.catalogs || []).forEach(function (catalog) {
-      var row = document.createElement('div');
-      row.className = 'row';
-      var labelBox = document.createElement('div');
-      labelBox.className = 'label';
-      var title = document.createElement('span');
-      title.className = 'title';
-      title.textContent = catalog.name || catalog.catalogId;
-      labelBox.appendChild(title);
-      var sub = document.createElement('span');
-      sub.className = 'sub';
-      sub.textContent = catalog.selected
-        ? (catalog.hiddenFromHome ? 'On the Home bar, hidden' : 'On the Home bar')
-        : 'Not on the Home bar';
-      labelBox.appendChild(sub);
-      row.appendChild(labelBox);
-      var actions = document.createElement('div');
-      actions.className = 'item-actions';
-      var toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.textContent = catalog.selected ? 'Remove' : 'Add';
-      toggle.addEventListener('click', function () {
-        var identity = catalogIdentity(catalog.addonId, catalog);
-        if (catalog.selected) {
-          addItem({ family: 'home', kind: 'remove', rowKey: ROW.homeCatalog, targetId: identity });
-        } else {
-          addItem({
-            family: 'home',
-            kind: 'add',
-            rowKey: ROW.homeCatalog,
-            value: { kind: 'text', text: identity }
-          });
-        }
-      });
-      actions.appendChild(toggle);
-      row.appendChild(actions);
-      catalogs.appendChild(row);
+  function widgetGroups(home) {
+    var widgets = (home.widgets || []).slice()
+      .sort(function (a, b) { return a.position - b.position; });
+    var pages = [];
+    widgets.forEach(function (widget) {
+      var id = widget.destinationId || 'home';
+      var page = pages.filter(function (candidate) { return candidate.id === id; })[0];
+      if (!page) {
+        page = { id: id, label: widget.destinationLabel || id, widgets: [] };
+        pages.push(page);
+      }
+      page.widgets.push(widget);
     });
-    panel.appendChild(catalogs);
+    (home.widgetDestinations || []).forEach(function (destination) {
+      if (pages.some(function (page) { return page.id === destination.id; })) return;
+      pages.push({ id: destination.id, label: destination.label || destination.id, widgets: [] });
+    });
+    return pages.map(function (page) { return widgetGroup(home, page); });
+  }
 
-    panel.appendChild(orderGroup(
-      'Home bar order',
-      (home.catalogs || [])
-        .filter(function (catalog) { return catalog.selected; })
-        .slice()
-        .sort(function (a, b) { return a.position - b.position; })
-        .map(function (catalog) {
-          return { id: catalogIdentity(catalog.addonId, catalog), label: catalog.name || catalog.catalogId };
-        }),
-      'home',
-      ROW.homeCatalogOrder,
-      'home|catalogs'
-    ));
+  function widgetGroup(home, page) {
+    var box = document.createElement('div');
+    box.className = 'group';
+    var heading = document.createElement('h3');
+    heading.textContent = 'Widgets on ' + page.label;
+    box.appendChild(heading);
+    if (!page.widgets.length) {
+      box.appendChild(emptyLine('No widget on this page yet. Create one above.'));
+      return box;
+    }
+    var scopeKey = 'widgets|' + page.id;
+    var ordered = completeOrder(page.widgets.map(function (widget) {
+      return { id: widget.widgetId, label: widget.label || widget.widgetId };
+    }), scopeKey);
 
-    panel.appendChild(providerHiddenGroup(home));
-
-    var widgets = document.createElement('div');
-    widgets.className = 'group';
-    var widgetsHeading = document.createElement('h3');
-    widgetsHeading.textContent = 'Home rows';
-    widgets.appendChild(widgetsHeading);
-    if (!(home.widgets || []).length) widgets.appendChild(emptyLine('No Home rows.'));
-    (home.widgets || []).forEach(function (widget) {
+    var orderBlocked = pendingWidgetMembership() !== null;
+    ordered.forEach(function (widgetId, index) {
+      var widget = page.widgets.filter(function (candidate) {
+        return candidate.widgetId === widgetId;
+      })[0] || { widgetId: widgetId, label: widgetId };
       var row = document.createElement('div');
       row.className = 'row';
       var labelBox = document.createElement('div');
       labelBox.className = 'label';
       var title = document.createElement('span');
       title.className = 'title';
-      title.textContent = widget.label || widget.widgetId;
+      title.textContent = (index + 1) + '. ' + (widget.label || widget.widgetId);
       labelBox.appendChild(title);
+      if (widget.detail) {
+        var detail = document.createElement('span');
+        detail.className = 'sub';
+        detail.textContent = widget.detail;
+        labelBox.appendChild(detail);
+      }
+
+      if (widget.available === false) {
+        var unavailable = document.createElement('span');
+        unavailable.className = 'sub';
+        unavailable.textContent = 'Not on the page right now — its source is unavailable';
+        labelBox.appendChild(unavailable);
+      }
       row.appendChild(labelBox);
       var actions = document.createElement('div');
       actions.className = 'item-actions';
+      var up = document.createElement('button');
+      up.type = 'button';
+      up.textContent = 'Move up';
+      up.disabled = orderBlocked || index === 0;
+      up.addEventListener('click', function () { moveWidget(page, ordered, index, -1); });
+      var down = document.createElement('button');
+      down.type = 'button';
+      down.textContent = 'Move down';
+      down.disabled = orderBlocked || index === ordered.length - 1;
+      down.addEventListener('click', function () { moveWidget(page, ordered, index, 1); });
       var remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'danger';
       remove.textContent = 'Delete';
       remove.addEventListener('click', function () {
+
         addItem({ family: 'home', kind: 'remove', rowKey: ROW.widget, targetId: widget.widgetId });
+
+        render();
       });
+      actions.appendChild(up);
+      actions.appendChild(down);
       actions.appendChild(remove);
-      row.appendChild(actions);
-      widgets.appendChild(row);
-    });
-    panel.appendChild(widgets);
-
-    panel.appendChild(widgetAddGroup(home));
-
-    panel.appendChild(orderGroup(
-      'Row order',
-      (home.widgets || []).map(function (w) { return { id: w.widgetId, label: w.label || w.widgetId }; }),
-      'home',
-      ROW.widgetOrder,
-      'home|widgets'
-    ));
-  }
-
-  function providerHiddenGroup(home) {
-    var providers = [];
-    (home.catalogs || []).forEach(function (catalog) {
-      if (providers.some(function (p) { return p.id === catalog.addonId; })) return;
-      providers.push({
-        id: catalog.addonId,
-        name: addonName(catalog.addonId),
-        hidden: !!catalog.hiddenFromHome
-      });
-    });
-    var box = document.createElement('div');
-    box.className = 'group';
-    var heading = document.createElement('h3');
-    heading.textContent = 'Providers on Home';
-    box.appendChild(heading);
-    if (!providers.length) {
-      box.appendChild(emptyLine('No provider offers a Home catalog.'));
-      return box;
-    }
-    providers.forEach(function (provider) {
-      var row = document.createElement('div');
-      row.className = 'row';
-      var labelBox = document.createElement('div');
-      labelBox.className = 'label';
-      var title = document.createElement('span');
-      title.className = 'title';
-      title.textContent = provider.name;
-      labelBox.appendChild(title);
-      var sub = document.createElement('span');
-      sub.className = 'sub';
-      sub.textContent = provider.hidden ? 'Hidden from Home' : 'On Home';
-      labelBox.appendChild(sub);
-      row.appendChild(labelBox);
-      var actions = document.createElement('div');
-      actions.className = 'item-actions';
-      var toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.textContent = provider.hidden ? 'Show on Home' : 'Hide from Home';
-      toggle.addEventListener('click', function () {
-        addItem({
-          family: 'home',
-          kind: provider.hidden ? 'enable' : 'disable',
-          rowKey: ROW.providerHidden,
-          targetId: provider.id
-        });
-      });
-      actions.appendChild(toggle);
       row.appendChild(actions);
       box.appendChild(row);
     });
+    var note = document.createElement('p');
+    note.className = 'help';
+    note.textContent = 'A move or a deletion is applied only after you confirm on the TV.';
+    box.appendChild(note);
+    if (orderBlocked) {
+      var blocked = document.createElement('p');
+      blocked.className = 'help';
+      blocked.textContent = WIDGET_MEMBERSHIP_BLOCKS_ORDER;
+      box.appendChild(blocked);
+    }
     return box;
   }
 
-  function addonName(addonId) {
-    var match = (snapshot.addons || []).filter(function (a) { return a.addonId === addonId; })[0];
-    return match && match.name ? match.name : addonId;
+  function moveWidget(page, ids, index, delta) {
+    var target = index + delta;
+    if (target < 0 || target >= ids.length) return;
+
+    if (pendingWidgetMembership()) return;
+    var next = ids.slice();
+    var moved = next.splice(index, 1)[0];
+    next.splice(target, 0, moved);
+    orderEdits['widgets|' + page.id] = next;
+
+    addItem({
+      family: 'home',
+      kind: 'reorder',
+      rowKey: ROW.widgetOrder,
+      value: { kind: 'order', ids: widgetOrderAcrossDestinations(page.id, next) }
+    }, true);
+    render();
+  }
+
+  function pendingWidgetMembership() {
+    var found = null;
+    operations.forEach(function (op) {
+      if (op.family !== 'home' || op.rowKey !== ROW.widget) return;
+      if (op.kind === 'add' || op.kind === 'remove') found = op;
+    });
+    return found;
+  }
+
+  function pendingWidgetOrder() {
+    var found = null;
+    operations.forEach(function (op) {
+      if (op.family === 'home' && op.kind === 'reorder' && op.rowKey === ROW.widgetOrder) found = op;
+    });
+    return found;
+  }
+
+  var WIDGET_MEMBERSHIP_BLOCKS_ORDER =
+    'This review already adds or deletes a widget, so its rows cannot be reordered in the ' +
+    'same review — confirm that change on the TV first.';
+  var WIDGET_ORDER_PLACES_NEW_ROW =
+    'This review already carries a widget order: a widget added here is placed after the ' +
+    'rows you reordered.';
+
+  function widgetOrderAcrossDestinations(destinationId, localIds) {
+    var all = ((snapshot.home && snapshot.home.widgets) || []).slice()
+      .sort(function (a, b) { return a.position - b.position; });
+    var members = all
+      .filter(function (widget) { return (widget.destinationId || 'home') === destinationId; })
+      .map(function (widget) { return widget.widgetId; });
+    var next = [];
+    var cursor = 0;
+    all.forEach(function (widget) {
+      if (members.indexOf(widget.widgetId) < 0) {
+        next.push(widget.widgetId);
+        return;
+      }
+      next.push(localIds[cursor]);
+      cursor += 1;
+    });
+    return next;
   }
 
   var COLLECTION_ARM_MARKER = 'page';
@@ -745,12 +1149,61 @@
     return [destinationId, 'collection', parts[0], parts[1], COLLECTION_ARM_MARKER].join('|');
   }
 
-  function pendingWidgetAdd() {
-    var found = null;
-    operations.forEach(function (op) {
-      if (op.family === 'home' && op.kind === 'add' && op.rowKey === ROW.widget) found = op;
+  function pendingWidgetAdds() {
+    return operations.filter(function (op) {
+      return op.family === 'home' && op.kind === 'add' && op.rowKey === ROW.widget;
     });
-    return found;
+  }
+
+  function isWidgetAddQueued(sourceText) {
+    return pendingWidgetAdds().some(function (op) { return op.targetId === sourceText; });
+  }
+
+  function widgetAddQueuedLabel(home, sourceText) {
+    var parts = String(sourceText || '').split('|');
+    var source;
+    if (parts[1] === 'collection') {
+      var group = (home.widgetCollectionGroups || []).filter(function (candidate) {
+        return candidate.packId === parts[2] && candidate.groupKey === parts[3];
+      })[0];
+      source = group && group.name ? group.name : parts[2] + ' · ' + parts[3];
+    } else {
+      var catalog = (home.widgetCatalogs || []).filter(function (candidate) {
+        return candidate.addonId === parts[2] &&
+          candidate.catalogType === parts[3] &&
+          candidate.catalogId === parts[4];
+      })[0];
+      source = catalog && catalog.name ? catalog.name : parts[2] + ' · ' + parts[4];
+    }
+    var destination = (home.widgetDestinations || []).filter(function (candidate) {
+      return candidate.id === parts[0];
+    })[0];
+    return {
+      source: source,
+      destination: (destination && (destination.label || destination.id)) || parts[0]
+    };
+  }
+
+  function queueWidgetAdd(sourceText) {
+    var replaced = isWidgetAddQueued(sourceText);
+    addItem({
+      family: 'home',
+      kind: 'add',
+      rowKey: ROW.widget,
+      targetId: sourceText,
+      value: { kind: 'text', text: sourceText }
+    });
+    return replaced;
+  }
+
+  function discardWidgetAdd(sourceText) {
+    operations = operations.filter(function (op) {
+      return !(op.family === 'home' && op.kind === 'add' && op.rowKey === ROW.widget &&
+        op.targetId === sourceText);
+    });
+    widgetAddReplaced = null;
+    updateReview();
+    render();
   }
 
   function widgetAddGroup(home) {
@@ -761,11 +1214,11 @@
     var box = document.createElement('div');
     box.className = 'group';
     var heading = document.createElement('h3');
-    heading.textContent = 'Add a Home row';
+    heading.textContent = 'Add a widget';
     box.appendChild(heading);
 
     if (!destinations.length) {
-      box.appendChild(emptyLine('This TV offers no Home destination for a created row.'));
+      box.appendChild(emptyLine('This TV offers no destination for a created widget.'));
       return box;
     }
     var kinds = [];
@@ -799,7 +1252,7 @@
     ));
     if (kinds.length > 1) {
       box.appendChild(scopeSelect(
-        'Source',
+        'Content source',
         kinds,
         kind.id,
         function (value) { widgetAddKind = value; widgetAddItem = null; render(); }
@@ -812,29 +1265,26 @@
       function (value) { widgetAddItem = value; render(); }
     ));
 
+    var sourceText = widgetSourceText(destination.id, kind.id, source.id);
+
     var add = document.createElement('button');
     add.type = 'button';
-    add.textContent = 'Add Home row';
+    add.textContent = 'Add widget';
     add.addEventListener('click', function () {
-      addItem({
-        family: 'home',
-        kind: 'add',
-        rowKey: ROW.widget,
-        value: { kind: 'text', text: widgetSourceText(destination.id, kind.id, source.id) }
-      });
+      widgetAddReplaced = queueWidgetAdd(sourceText) ? sourceText : null;
       render();
     });
     box.appendChild(add);
 
-    var pending = pendingWidgetAdd();
-    if (pending) {
+    pendingWidgetAdds().forEach(function (queued) {
+      var queuedLabel = widgetAddQueuedLabel(home, queued.targetId);
       var line = document.createElement('div');
       line.className = 'row';
       var labelBox = document.createElement('div');
       labelBox.className = 'label';
       var title = document.createElement('span');
       title.className = 'title';
-      title.textContent = 'Queued: add ' + source.label;
+      title.textContent = 'Queued: add ' + queuedLabel.source + ' on ' + queuedLabel.destination;
       labelBox.appendChild(title);
       line.appendChild(labelBox);
       var actions = document.createElement('div');
@@ -842,22 +1292,33 @@
       var discard = document.createElement('button');
       discard.type = 'button';
       discard.textContent = 'Discard';
-      discard.addEventListener('click', function () {
-        operations = operations.filter(function (op) {
-          return !(op.family === 'home' && op.kind === 'add' && op.rowKey === ROW.widget);
-        });
-        updateReview();
-        render();
-      });
+      discard.setAttribute('aria-label', 'Discard the queued creation of ' + queuedLabel.source);
+      discard.addEventListener('click', function () { discardWidgetAdd(queued.targetId); });
       actions.appendChild(discard);
       line.appendChild(actions);
       box.appendChild(line);
+    });
+
+    if (widgetAddReplaced !== null && isWidgetAddQueued(widgetAddReplaced)) {
+      var replacedNote = document.createElement('p');
+      replacedNote.className = 'help';
+      replacedNote.textContent = 'Already queued — adding ' +
+        widgetAddQueuedLabel(home, widgetAddReplaced).source +
+        ' again replaced that queued creation instead of queueing a second one.';
+      box.appendChild(replacedNote);
     }
 
     var note = document.createElement('p');
     note.className = 'help';
-    note.textContent = 'The row is created only after you confirm on the TV.';
+    note.textContent = 'Each queued widget is created only after you confirm on the TV.';
     box.appendChild(note);
+
+    if (pendingWidgetOrder()) {
+      var placed = document.createElement('p');
+      placed.className = 'help';
+      placed.textContent = WIDGET_ORDER_PLACES_NEW_ROW;
+      box.appendChild(placed);
+    }
     return box;
   }
 
@@ -934,147 +1395,172 @@
     importBox.appendChild(note);
     panel.appendChild(importBox);
 
-    panel.appendChild(collectionOrderGroup(collections));
-
-    (collections.pages || []).forEach(function (page) {
-      var group = document.createElement('div');
-      group.className = 'group';
-      var heading = document.createElement('h3');
-      heading.textContent = page.title || page.tileKey;
-      group.appendChild(heading);
-      (page.rows || []).forEach(function (row) {
-        var line = document.createElement('div');
-        line.className = 'row';
-        var labelBox = document.createElement('div');
-        labelBox.className = 'label';
-        var title = document.createElement('span');
-        title.className = 'title';
-        title.textContent = row.title || row.rowKey;
-        labelBox.appendChild(title);
-        line.appendChild(labelBox);
-        var actions = document.createElement('div');
-        actions.className = 'item-actions';
-        var toggle = document.createElement('button');
-        toggle.type = 'button';
-        toggle.textContent = row.enabled ? 'Hide' : 'Show';
-        toggle.addEventListener('click', function () {
-          addItem({
-            family: 'collections',
-            kind: row.enabled ? 'disable' : 'enable',
-            rowKey: ROW.collectionRow,
-            targetId: [page.packId, page.groupKey, page.tileKey, row.rowKey].join('|')
-          });
-        });
-        actions.appendChild(toggle);
-        line.appendChild(actions);
-        group.appendChild(line);
-      });
-      if (page.truncated) group.appendChild(emptyLine('More rows exist than are shown here.'));
-      panel.appendChild(group);
-    });
+    panel.appendChild(collectionPageEditor(collections));
   }
 
-  function collectionOrderGroup(collections) {
-    var pages = (collections.pages || []).filter(function (page) {
-      return (page.rows || []).length > 1;
-    });
+  function collectionPageEditor(collections) {
+    var pages = collections.pages || [];
     var box = document.createElement('div');
     box.className = 'group';
     var heading = document.createElement('h3');
-    heading.textContent = 'Page row order';
+    heading.textContent = 'Collection pages';
     box.appendChild(heading);
     var hint = document.createElement('p');
     hint.className = 'help';
-    hint.textContent = 'Only one page\u2019s row order can be in a review at a time.';
+    hint.textContent = 'Every imported page is listed, including pages with a single row. ' +
+      'Choose a page to manage its rows and their order.';
     box.appendChild(hint);
+
+    if (collections.pagesTruncated) {
+      box.appendChild(emptyLine(
+        'Only the first ' + pages.length + ' pages are listed here — this profile imports more than that.'
+      ));
+    }
     if (!pages.length) {
-      box.appendChild(emptyLine('No collection page has more than one row.'));
+      box.appendChild(emptyLine('No imported page to manage.'));
       return box;
     }
+
     var pageId = function (page) { return [page.packId, page.groupKey, page.tileKey].join('|'); };
-    var selected = pages.filter(function (page) { return pageId(page) === collectionOrderScope; })[0] || pages[0];
-    collectionOrderScope = pageId(selected);
-    box.appendChild(scopeSelect(
+    var labelOf = function (page) {
+      return page.label || ((page.groupName ? page.groupName + ' \u00b7 ' : '') + (page.title || page.tileKey));
+    };
+    var selected = pages.filter(function (page) { return pageId(page) === collectionPageScope; })[0] || pages[0];
+    collectionPageScope = pageId(selected);
+    var rows = (selected.rows || []).slice().sort(function (a, b) { return a.position - b.position; });
+
+    var selector = scopeSelect(
       'Page',
-      pages.map(function (page) {
-        return { id: pageId(page), label: (page.title || page.tileKey) + ' \u00b7 ' + page.packId };
-      }),
-      collectionOrderScope,
-      function (value) { collectionOrderScope = value; render(); }
-    ));
-    var items = (selected.rows || []).slice()
-      .sort(function (a, b) { return a.position - b.position; })
-      .map(function (row) {
-        return {
-          id: [selected.packId, selected.groupKey, selected.tileKey, row.rowKey].join('|'),
-          label: row.title || row.rowKey
-        };
-      });
-    var scopeKey = 'collections|page|' + collectionOrderScope;
-    box.appendChild(orderList(items, 'collections', ROW.collectionRowOrder, scopeKey));
+      pages.map(function (page) { return { id: pageId(page), label: labelOf(page) }; }),
+      collectionPageScope,
+      function (value) { collectionPageScope = value; render(); }
+    );
+    var selectorLabel = selector.querySelector('.label');
+    if (selectorLabel) {
+      var count = document.createElement('span');
+      count.className = 'sub';
+      count.textContent = rows.length === 1 ? '1 row' : rows.length + ' rows';
+      selectorLabel.appendChild(count);
+    }
+    box.appendChild(selector);
+
+    var orderHint = document.createElement('p');
+    orderHint.className = 'help';
+    orderHint.textContent = 'Only one page\u2019s row order can be in a review at a time.';
+    box.appendChild(orderHint);
+
+    var scopeKey = 'collections|page|' + collectionPageScope;
+    var pendingOrder = pendingOrderIds('collections', ROW.collectionRowOrder);
+    var pendingScope = pendingOrder ? scopeOfOrder(pendingOrder, ROW.collectionRowOrder) : null;
+    if (pendingScope && pendingScope !== scopeKey) {
+      var carried = pages.filter(function (page) {
+        return 'collections|page|' + pageId(page) === pendingScope;
+      })[0];
+      var carriedNote = document.createElement('p');
+      carriedNote.className = 'help';
+      carriedNote.textContent = 'This review carries the row order for ' +
+        (carried ? labelOf(carried) : 'another page') + '. Ordering this page replaces it.';
+      box.appendChild(carriedNote);
+    }
+
+    var items = rows.map(function (row) {
+      return {
+        id: [selected.packId, selected.groupKey, selected.tileKey, row.rowKey].join('|'),
+        label: row.title || row.rowKey,
+        rowKey: row.rowKey,
+        enabled: row.enabled
+      };
+    });
+    var byId = {};
+    items.forEach(function (item) { byId[item.id] = item; });
+    var ordered = completeOrder(items, scopeKey);
+    var reorderable = ordered.length > 1;
+    ordered.forEach(function (id, index) {
+      var item = byId[id] || { id: id, label: id, enabled: true };
+      box.appendChild(collectionRowEditor(item, index, ordered, reorderable, scopeKey));
+    });
+    if (rows.length === 1) {
+      box.appendChild(emptyLine('A single-row page has no row order to change.'));
+    }
+    if (selected.truncated) {
+      box.appendChild(emptyLine('More rows exist than are shown here.'));
+    }
     if (orderEditExcluded(scopeKey, 'collections', ROW.collectionRowOrder)) {
       box.appendChild(emptyLine('Not in this review: another page\u2019s row order is.'));
     }
     return box;
   }
 
-  function orderGroup(title, items, family, rowKey, scopeKey, help) {
-    var box = document.createElement('div');
-    box.className = 'group';
-    if (title) {
-      var heading = document.createElement('h3');
-      heading.textContent = title;
-      box.appendChild(heading);
-    }
-    if (help) {
-      var hint = document.createElement('p');
-      hint.className = 'help';
-      hint.textContent = help;
-      box.appendChild(hint);
-    }
-    if (items.length < 2) {
-      box.appendChild(emptyLine('Nothing to reorder.'));
-      return box;
-    }
-    box.appendChild(orderList(items, family, rowKey, scopeKey));
-    if (orderEditExcluded(scopeKey, family, rowKey)) {
-      box.appendChild(emptyLine('Not in this review: another list for this section is.'));
-    }
-    return box;
-  }
+  function collectionRowEditor(item, index, ordered, reorderable, scopeKey) {
+    var line = document.createElement('div');
+    line.className = 'row';
+    var labelBox = document.createElement('div');
+    labelBox.className = 'label';
+    var title = document.createElement('span');
+    title.className = 'title';
+    title.textContent = (index + 1) + '. ' + item.label;
+    labelBox.appendChild(title);
 
-  function orderList(items, family, rowKey, scopeKey) {
-    var box = document.createElement('div');
-    var current = completeOrder(items, scopeKey);
-    current.forEach(function (id, index) {
-      var item = items.filter(function (i) { return i.id === id; })[0] || { id: id, label: id };
-      var row = document.createElement('div');
-      row.className = 'row';
-      var labelBox = document.createElement('div');
-      labelBox.className = 'label';
-      var name = document.createElement('span');
-      name.className = 'title';
-      name.textContent = (index + 1) + '. ' + item.label;
-      labelBox.appendChild(name);
-      row.appendChild(labelBox);
-      var actions = document.createElement('div');
-      actions.className = 'item-actions';
+    var queued = queuedRowVisibility(item.id);
+    var enabled = queued ? queued === 'enable' : item.enabled !== false;
+    if (queued) {
+      var queuedNote = document.createElement('span');
+      queuedNote.className = 'sub';
+      queuedNote.textContent = 'Queued: ' + (enabled ? 'shown' : 'hidden') +
+        ' — applies after you confirm on the TV.';
+      labelBox.appendChild(queuedNote);
+    }
+    line.appendChild(labelBox);
+
+    var actions = document.createElement('div');
+    actions.className = 'item-actions';
+    if (reorderable) {
       var up = document.createElement('button');
       up.type = 'button';
       up.textContent = 'Up';
       up.disabled = index === 0;
-      up.addEventListener('click', function () { move(family, rowKey, current, index, -1, scopeKey); });
+      up.addEventListener('click', function () {
+        move('collections', ROW.collectionRowOrder, ordered, index, -1, scopeKey);
+      });
       var down = document.createElement('button');
       down.type = 'button';
       down.textContent = 'Down';
-      down.disabled = index === current.length - 1;
-      down.addEventListener('click', function () { move(family, rowKey, current, index, 1, scopeKey); });
+      down.disabled = index === ordered.length - 1;
+      down.addEventListener('click', function () {
+        move('collections', ROW.collectionRowOrder, ordered, index, 1, scopeKey);
+      });
       actions.appendChild(up);
       actions.appendChild(down);
-      row.appendChild(actions);
-      box.appendChild(row);
+    }
+    var toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.textContent = enabled ? 'Hide' : 'Show';
+    toggle.addEventListener('click', function () {
+
+      operations = operations.filter(function (op) {
+        return !(op.family === 'collections' && op.rowKey === ROW.collectionRow && op.targetId === item.id);
+      });
+      addItem({
+        family: 'collections',
+        kind: enabled ? 'disable' : 'enable',
+        rowKey: ROW.collectionRow,
+        targetId: item.id
+      });
+      render();
     });
-    return box;
+    actions.appendChild(toggle);
+    line.appendChild(actions);
+    return line;
+  }
+
+  function queuedRowVisibility(id) {
+    var found = null;
+    operations.forEach(function (op) {
+      if (op.family === 'collections' && op.rowKey === ROW.collectionRow && op.targetId === id) {
+        found = op.kind;
+      }
+    });
+    return found;
   }
 
   function completeOrder(items, scopeKey) {

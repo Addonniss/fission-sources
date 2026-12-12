@@ -84,6 +84,8 @@ data class PlayableCandidate(
     val durationMs: Long? = null,
 
     val embeddedSubtitles: List<EmbeddedSubtitle> = emptyList(),
+
+    val identityEvidence: SourceEntryEvidence? = null,
 ) {
     init {
         require(providerName.isNotBlank()) { "providerName must not be blank" }

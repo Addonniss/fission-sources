@@ -97,6 +97,8 @@ class AddonShellPorts(
 
     private val homeSelectionChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
+    private val catalogPreferenceInvalidations = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
     private val titleSupersession =
         dev.infusion.core.database.store.TitleSupersession(db.titleDao())
 
@@ -108,6 +110,8 @@ class AddonShellPorts(
             manager.installed
                 .map { state -> repositoryStateUi(state, activeViewer(), primaryProfile()) }
                 .distinctUntilChanged()
+
+        override fun catalogPreferenceChanges(): Flow<Unit> = catalogPreferenceInvalidations
 
         override fun listVisibleAddons(viewer: Profile, primary: Profile): List<AddonManagementItemUi> =
             visibleInstalled(viewer, primary).map { it.toManagementItem(viewer) }
@@ -285,6 +289,8 @@ class AddonShellPorts(
                     discoverVisible = visibleInDiscover,
                 ),
             )
+
+            catalogPreferenceInvalidations.tryEmit(Unit)
         }
     }
 

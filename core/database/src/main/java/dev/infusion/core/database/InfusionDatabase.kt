@@ -16,6 +16,7 @@ import dev.infusion.core.database.dao.JellyfinSourceStateDao
 import dev.infusion.core.database.dao.HomeCatalogPreferenceDao
 import dev.infusion.core.database.dao.HomePresentationPreferenceDao
 import dev.infusion.core.database.dao.HomeProviderPreferenceDao
+import dev.infusion.core.database.dao.LastPlayedSourceDao
 import dev.infusion.core.database.dao.LocalAssetDao
 import dev.infusion.core.database.dao.MetadataCacheDao
 import dev.infusion.core.database.dao.OutboxDao
@@ -45,6 +46,7 @@ import dev.infusion.core.database.entity.JellyfinSourceStateEntity
 import dev.infusion.core.database.entity.HomeCatalogPreferenceEntity
 import dev.infusion.core.database.entity.HomePresentationPreferenceEntity
 import dev.infusion.core.database.entity.HomeProviderPreferenceEntity
+import dev.infusion.core.database.entity.LastPlayedSourceEntity
 import dev.infusion.core.database.entity.LocalAssetEntity
 import dev.infusion.core.database.entity.MetadataCacheEntity
 import dev.infusion.core.database.entity.OutboxEntity
@@ -93,8 +95,9 @@ import dev.infusion.core.database.entity.WatchStateEntity
         HomeProviderPreferenceEntity::class,
         HomePresentationPreferenceEntity::class,
         MetadataCacheEntity::class,
+        LastPlayedSourceEntity::class,
     ],
-    version = 27,
+    version = 29,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -127,6 +130,8 @@ abstract class InfusionDatabase : RoomDatabase() {
     abstract fun homePresentationPreferenceDao(): HomePresentationPreferenceDao
 
     abstract fun metadataCacheDao(): MetadataCacheDao
+
+    abstract fun lastPlayedSourceDao(): LastPlayedSourceDao
 
     companion object {
         const val DEFAULT_DATABASE_NAME = "infusion.db"
@@ -172,6 +177,10 @@ abstract class InfusionDatabase : RoomDatabase() {
                     WatchHistoryMigrations.MIGRATION_25_26,
 
                     AmbientModeMigrations.MIGRATION_26_27,
+
+                    LastPlayedMigrations.MIGRATION_27_28,
+
+                    LastPlayedMigrations.MIGRATION_28_29,
                 )
                 .build()
 

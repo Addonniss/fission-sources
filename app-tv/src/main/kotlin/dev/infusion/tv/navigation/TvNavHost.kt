@@ -2471,6 +2471,8 @@ private fun TvNavContent(
                         is dev.infusion.feature.vertical.sourcepicker.PlaybackStartPhase.Selected -> {
                             val candidate =
                                 (phase as dev.infusion.feature.vertical.sourcepicker.PlaybackStartPhase.Selected).candidate
+
+                            container.recordLastPlayedSource(unitKey, candidate)
                             val providerLabel =
                                 if (candidate.sourceId.value.toString() == journey.jellyfinSourceId) {
                                     "Jellyfin"

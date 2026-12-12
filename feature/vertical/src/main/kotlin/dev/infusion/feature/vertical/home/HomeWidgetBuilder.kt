@@ -324,6 +324,28 @@ enum class WidgetAddOutcome {
     WIDGET_UNKNOWN,
 }
 
+enum class WidgetOrderOutcome {
+
+    APPLIED,
+
+    INVALID_MEMBERSHIP,
+
+    CROSSES_DESTINATION,
+}
+
+object HomeWidgetOrdering {
+
+    fun reordered(records: List<HomeWidgetRecord>, orderedIds: List<String>): List<HomeWidgetRecord>? {
+        if (orderedIds.size != records.size) return null
+        if (orderedIds.toSet().size != orderedIds.size) return null
+        val byId = records.associateBy { it.widgetId }
+        if (orderedIds.any { it !in byId }) return null
+        val reordered = orderedIds.map { byId.getValue(it) }
+        if (reordered.map { it.destinationId } != records.map { it.destinationId }) return null
+        return reordered
+    }
+}
+
 interface HomeWidgetPort {
 
     fun changes(): Flow<Unit>
@@ -413,6 +435,8 @@ interface HomeWidgetPort {
     ): Boolean = false
 
     fun moveWidget(profileId: String, widgetId: String, delta: Int): WidgetAddOutcome
+
+    fun setWidgetOrder(profileId: String, orderedIds: List<String>): WidgetOrderOutcome
 
     fun deleteWidget(profileId: String, widgetId: String)
 }

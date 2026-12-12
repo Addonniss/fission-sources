@@ -255,6 +255,12 @@ sealed interface PickerRowState {
     data class Failed(val candidate: PlayableCandidate, val failure: DomainPlaybackFailure) : PickerRowState
 
     data class ExternalLink(val candidate: PlayableCandidate) : PickerRowState
+
+    data class Unavailable(
+        val note: String,
+        val fileLabel: String,
+        val description: String? = null,
+    ) : PickerRowState
 }
 
 data class PickerRow(
@@ -284,9 +290,14 @@ data class PickerTab(
 
         const val ALL_KEY = "tab:all"
 
+        const val LAST_PLAYED_KEY = "tab:last-played"
+
         fun providerKey(providerSourceId: String): String = "tab:provider:$providerSourceId"
 
         val ALL: PickerTab = PickerTab(key = ALL_KEY, label = "All", providerSourceId = null)
+
+        val LAST_PLAYED: PickerTab =
+            PickerTab(key = LAST_PLAYED_KEY, label = "Last Played", providerSourceId = null)
     }
 }
 
@@ -302,6 +313,47 @@ sealed interface PickerResolution {
     data object Loading : PickerResolution
     data class Resolved(val rows: List<PickerRow>, val complete: Boolean) : PickerResolution
     data class Failed(val failure: DomainPlaybackFailure) : PickerResolution
+}
+
+enum class LastPlayedLookupPhase {
+    PENDING,
+    FOUND,
+    ABSENT,
+    FAILURE,
+}
+
+sealed interface LastPlayedTabState {
+
+    data object Absent : LastPlayedTabState
+
+    sealed interface Present : LastPlayedTabState {
+        val record: dev.infusion.core.domain.catalog.LastPlayedSource
+    }
+
+    data class Resolving(
+        override val record: dev.infusion.core.domain.catalog.LastPlayedSource,
+    ) : Present
+
+    data class Matched(
+        override val record: dev.infusion.core.domain.catalog.LastPlayedSource,
+        val candidate: PlayableCandidate,
+        val state: PickerRowState,
+
+        val providerInstanceLabel: String? = null,
+    ) : Present
+
+    data class ProviderFailed(
+        override val record: dev.infusion.core.domain.catalog.LastPlayedSource,
+    ) : Present
+
+    data class NoLongerAvailable(
+        override val record: dev.infusion.core.domain.catalog.LastPlayedSource,
+    ) : Present
+
+    data class Ambiguous(
+        override val record: dev.infusion.core.domain.catalog.LastPlayedSource,
+        val candidateCount: Int,
+    ) : Present
 }
 
 data class SourcePickerUiState(
@@ -329,6 +381,10 @@ data class SourcePickerUiState(
     val activeTabKey: String = PickerTab.ALL_KEY,
 
     val visibleRows: List<PickerRow> = emptyList(),
+
+    val lastPlayedLookup: LastPlayedLookupPhase = LastPlayedLookupPhase.ABSENT,
+
+    val lastPlayed: LastPlayedTabState = LastPlayedTabState.Absent,
 ) {
 
     val discovery: SourceDiscoveryState

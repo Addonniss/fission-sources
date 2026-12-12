@@ -181,6 +181,19 @@ button.secondary { background: var(--panel-2); color: var(--text);
 .add-form input { flex: 1 1 auto; min-width: 0; }
 .add-form button { width: auto; margin: 0; padding: 0 16px; }
 
+.reviewbar {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 0 calc(10px + env(safe-area-inset-bottom));
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+
 .actions { display: flex; align-items: center; gap: 12px; }
 .actions button { margin-top: 0; }
 #review { flex: 1 1 auto; }

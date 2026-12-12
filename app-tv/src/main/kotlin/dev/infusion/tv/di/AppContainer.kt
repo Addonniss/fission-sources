@@ -643,6 +643,28 @@ class AppContainer(
         dev.infusion.core.database.profile.SharedPreferencesVersionPreferenceStore(context)
     }
 
+    val lastPlayedSources: dev.infusion.core.domain.catalog.LastPlayedSourceStore by lazy {
+        dev.infusion.core.database.store.RoomLastPlayedSourceStore(db.lastPlayedSourceDao())
+    }
+
+    fun recordLastPlayedSource(
+        unitKey: String,
+        candidate: dev.infusion.core.model.PlayableCandidate,
+    ) {
+        val profileId = profileScope.activeProfileId
+        val record = dev.infusion.core.domain.catalog.lastPlayedSourceOf(candidate, unitKey)
+            ?: return
+        appScope.launch {
+            lastPlayedSources.record(profileId, unitKey, record)
+        }
+    }
+
+    suspend fun findLastPlayedSource(
+        profileId: String,
+        unitKey: String,
+    ): dev.infusion.core.domain.catalog.LastPlayedSource? =
+        lastPlayedSources.find(profileId, unitKey)
+
     private fun movieUnitKey(titleId: dev.infusion.core.model.TitleId): String =
         dev.infusion.core.domain.catalog.movieUnitKey(titleId)
 
@@ -764,6 +786,8 @@ class AppContainer(
             metadataCacheDao = db.metadataCacheDao(),
             watchEventDao = db.watchEventDao(),
             watchStateDao = db.watchStateDao(),
+
+            lastPlayedSourceDao = db.lastPlayedSourceDao(),
             transaction = { block -> db.runInTransaction(block) },
             removedSourceIds = { db.sourceDao().listRemovedSourceIds().toSet() },
         )
@@ -3941,6 +3965,25 @@ class AppContainer(
                 return dev.infusion.feature.vertical.home.WidgetAddOutcome.ADDED
             }
 
+            override fun setWidgetOrder(
+                profileId: String,
+                orderedIds: List<String>,
+            ): dev.infusion.feature.vertical.home.WidgetOrderOutcome {
+                val records = homeWidgetStore.read(profileId).records
+
+                val reordered = dev.infusion.feature.vertical.home.HomeWidgetOrdering
+                    .reordered(records, orderedIds)
+                    ?: return if (orderedIds.size == records.size &&
+                        orderedIds.toSet() == records.map { it.widgetId }.toSet()
+                    ) {
+                        dev.infusion.feature.vertical.home.WidgetOrderOutcome.CROSSES_DESTINATION
+                    } else {
+                        dev.infusion.feature.vertical.home.WidgetOrderOutcome.INVALID_MEMBERSHIP
+                    }
+                homeWidgetStore.write(profileId, reordered)
+                return dev.infusion.feature.vertical.home.WidgetOrderOutcome.APPLIED
+            }
+
             override fun deleteWidget(profileId: String, widgetId: String) {
                 val records = homeWidgetStore.read(profileId).records
                 if (records.none { it.widgetId == widgetId }) return
@@ -5250,7 +5293,13 @@ class AppContainer(
                         ),
                     )
                 }
+
+                recordLastPlayedSource(unitKey, candidate)
             },
+
+            lastPlayedProfileId = profileScope.activeProfileId,
+            lastPlayedUnitKey = unitKey,
+            lastPlayedLookup = { profileId, key -> findLastPlayedSource(profileId, key) },
         )
     }
 
@@ -5274,6 +5323,9 @@ class AppContainer(
                 jellyfinSourceId = jellyfinSource?.sourceId?.value?.toString(),
             ),
             scope = appScope,
+            lastPlayedProfileId = profileScope.activeProfileId,
+            lastPlayedUnitKey = unitKey,
+            lastPlayedLookup = { profileId, key -> findLastPlayedSource(profileId, key) },
         )
     }
 

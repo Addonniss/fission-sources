@@ -720,6 +720,7 @@ internal object ConfigRows {
                                 SourceAutoplayPolicy.OFF -> "Off"
                                 SourceAutoplayPolicy.FIRST_RESPONDING_ADDON -> "First responding add-on"
                                 SourceAutoplayPolicy.FIRST_COMBINED_ADDON_RESULT -> "First combined add-on result"
+                                SourceAutoplayPolicy.LAST_PLAYED -> "Last Played"
                             },
                         )
                     }
@@ -736,7 +737,8 @@ internal object ConfigRows {
                 label = "Prefer Jellyfin",
                 group = GROUP_CONTROLS,
                 parentKey = "source_autoplay",
-                active = { autoplayPrefs().policy != SourceAutoplayPolicy.OFF },
+
+                active = { autoplayPrefs().policy.usesPreferJellyfin },
                 read = { autoplayPrefs().preferJellyfin },
                 write = { autoplay.setPreferJellyfin(it) },
             ),
@@ -1002,6 +1004,14 @@ internal object ConfigRows {
         val upNextSelection = { owners.upNextSelectionStore.read(owners.activeProfileId()) }
         val spotlightActive = { current().showSpotlight }
         return listOf(
+
+            flagRow(
+                key = "separate_continue_watching",
+                label = "Separate Continue Watching",
+                group = GROUP_HOME,
+                read = { current().separateContinueWatching },
+                write = { catalog.setSeparateContinueWatching(owners.activeProfileId(), it) },
+            ),
             flagRow(
                 key = "show_spotlight",
                 label = "Show Spotlight",
@@ -1094,13 +1104,6 @@ internal object ConfigRows {
                         ConfigValidationError("value", "that is not one of the offered intervals")
                     }
                 },
-            ),
-            flagRow(
-                key = "separate_continue_watching",
-                label = "Separate Continue Watching",
-                group = GROUP_HOME,
-                read = { current().separateContinueWatching },
-                write = { catalog.setSeparateContinueWatching(owners.activeProfileId(), it) },
             ),
             flagRow(
                 key = "show_up_next",

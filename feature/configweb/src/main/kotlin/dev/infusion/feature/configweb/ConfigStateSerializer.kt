@@ -30,7 +30,9 @@ object ConfigStateSerializer {
                 "collections",
                 JSONObject()
                     .put("packs", packsJson(state.collectionPacks))
-                    .put("pages", pagesJson(state.collectionPages)),
+                    .put("pages", pagesJson(state.collectionPages))
+
+                    .put("pagesTruncated", state.collectionPagesTruncated),
             )
         return body
     }
@@ -123,7 +125,11 @@ object ConfigStateSerializer {
                 JSONObject()
                     .put("widgetId", widget.widgetId)
                     .put("label", widget.label)
-                    .put("position", widget.position),
+                    .put("position", widget.position)
+                    .put("destinationId", widget.destinationId)
+                    .put("destinationLabel", widget.destinationLabel)
+                    .put("detail", widget.detail)
+                    .put("available", widget.available),
             )
         }
         return array
@@ -199,6 +205,10 @@ object ConfigStateSerializer {
                     .put("groupKey", page.groupKey)
                     .put("tileKey", page.tileKey)
                     .put("title", page.title)
+
+                    .put("packName", page.packName)
+                    .put("groupName", page.groupName)
+                    .put("label", page.label)
                     .put("rows", rows)
                     .put("truncated", page.truncated),
             )

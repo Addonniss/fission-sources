@@ -380,6 +380,7 @@ internal fun sourceAutoplayChoiceLabel(policy: SourceAutoplayPolicy): String = w
     SourceAutoplayPolicy.OFF -> "Off"
     SourceAutoplayPolicy.FIRST_RESPONDING_ADDON -> "First responding add-on"
     SourceAutoplayPolicy.FIRST_COMBINED_ADDON_RESULT -> "First combined add-on result"
+    SourceAutoplayPolicy.LAST_PLAYED -> "Last Played"
 }
 
 const val SettingsPlaybackSourceAutoplayNotice =
@@ -563,7 +564,7 @@ internal fun playbackRowKeysFor(
     manualFallbackEnabled: Boolean = false,
     autoSkipIntro: Boolean = false,
     stingerAlerts: Boolean = true,
-    sourceAutoplayEnabled: Boolean = false,
+    preferJellyfinRowVisible: Boolean = false,
     enableNextEpisode: Boolean = true,
     autoPlayNextEpisode: Boolean = false,
 ): List<String> {
@@ -580,7 +581,7 @@ internal fun playbackRowKeysFor(
             add(SettingsPlaybackStingerToastRow)
         }
 
-        if (!sourceAutoplayEnabled) add(SettingsPlaybackPreferJellyfinRow)
+        if (!preferJellyfinRowVisible) add(SettingsPlaybackPreferJellyfinRow)
 
         if (!enableNextEpisode) {
             add(SettingsPlaybackNextOnlinePriorityRow)
@@ -2418,7 +2419,7 @@ private fun PlaybackSectionContent(
         autoSkipIntro = segmentPreferences.autoSkipIntro,
         stingerAlerts = segmentPreferences.enableStingerAlerts,
 
-        sourceAutoplayEnabled = sourceAutoplayPreferences.policy.enabled,
+        preferJellyfinRowVisible = sourceAutoplayPreferences.policy.usesPreferJellyfin,
 
         enableNextEpisode = nextEpisodePreferences.enableNextEpisode,
         autoPlayNextEpisode = nextEpisodePreferences.autoPlayNextEpisode,
@@ -2817,7 +2818,7 @@ private fun PlaybackSectionContent(
             },
             onOpen = { openSelectorFor = SettingsPlaybackSourceAutoplayRow },
         )
-        if (sourceAutoplayPreferences.policy.enabled) {
+        if (sourceAutoplayPreferences.policy.usesPreferJellyfin) {
             GeneralToggleRow(
                 label = "Prefer Jellyfin",
                 value = segmentToggleChoiceLabel(sourceAutoplayPreferences.preferJellyfin),

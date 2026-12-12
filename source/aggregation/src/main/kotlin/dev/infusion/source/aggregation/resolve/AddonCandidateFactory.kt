@@ -1,6 +1,7 @@
 package dev.infusion.source.aggregation.resolve
 
 import dev.infusion.core.domain.candidate.CandidateFamily
+import dev.infusion.core.domain.candidate.SourceEntryFingerprint
 import dev.infusion.core.model.CandidateFacts
 import dev.infusion.core.model.CandidateId
 import dev.infusion.core.model.ExpectedMode
@@ -73,6 +74,12 @@ class AddonCandidateFactory(
                         )
                     }
                     .orEmpty(),
+
+                identityEvidence = SourceEntryFingerprint.of(
+                    videoHash = stream.videoHash,
+                    bingeGroup = stream.bingeGroup,
+                    filename = stream.filename,
+                ),
             )
 
             is StremioStreamCandidate.External -> PlayableCandidate(

@@ -39,6 +39,8 @@ interface AddonManagementPort {
 
     fun healthHistory(addonId: String): List<AddonHealthObservationUi>
 
+    fun catalogPreferenceChanges(): Flow<Unit>
+
     fun setCatalogPreference(
         profileId: String,
         addonId: String,

@@ -61,8 +61,8 @@ data class TmdbRasterRendition(
 )
 
 internal val TMDB_LIMITS: NetworkLimits = NetworkLimits(
-    maxResponseBytes = 2L * 1024 * 1024,
-    maxDecompressedBytes = 4L * 1024 * 1024,
+    maxResponseBytes = 8L * 1024 * 1024,
+    maxDecompressedBytes = 8L * 1024 * 1024,
     connectTimeoutMs = 10_000,
     readTimeoutMs = 20_000,
     totalTimeoutMs = 30_000,

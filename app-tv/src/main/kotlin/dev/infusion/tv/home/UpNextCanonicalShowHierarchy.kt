@@ -5,6 +5,7 @@ import dev.infusion.core.domain.metadata.CanonicalEpisodeOrderEvidenceStore
 import dev.infusion.core.domain.metadata.CanonicalEpisodeOrderRecording
 import dev.infusion.core.domain.metadata.CanonicalEpisodeRef
 import dev.infusion.core.domain.metadata.CanonicalShowHierarchy
+import dev.infusion.core.domain.metadata.DetailsMetadataState
 import dev.infusion.core.domain.metadata.MediaIdentityResolver
 import dev.infusion.core.domain.metadata.MetadataLocale
 import dev.infusion.core.domain.metadata.MetadataRepository
@@ -109,9 +110,13 @@ class UpNextCanonicalShowHierarchy(
             val recordingAt = System.nanoTime()
             val recording = beginRecording(identity)
             val showAt = System.nanoTime()
-            val show = runCatching {
-                metadataRepository.observeDetails(identity, locale()).first().details
-            }.getOrNull() as? ShowDetails
+            val showState = runCatching {
+                metadataRepository
+                    .observeDetails(identity, locale())
+
+                    .first { snapshot -> snapshot.details != null || !snapshot.refreshing }
+            }.getOrNull()
+            val show = showState?.details as? ShowDetails
             val detailsMs = (System.nanoTime() - showAt) / 1_000_000
             val seasons = show?.seasons?.map { season -> season.seasonNumber } ?: emptyList()
             val expected = seasons.filter { it > 0 }.distinct().toSortedSet()
@@ -120,15 +125,25 @@ class UpNextCanonicalShowHierarchy(
             } else {
                 orders.remove(key)
             }
+
             trace(
                 "series order answer=authoritative identity=${identityLabel(identityHeld)} " +
                     "id_ms=$identityMs record_ms=$recordMs " +
                     "record_begin_ms=${(showAt - recordingAt) / 1_000_000} details_ms=$detailsMs " +
+                    "details=${detailsOutcome(showState)} anchored=${identity.externalIds.tmdbId != null} " +
                     "seq_ms=${(System.nanoTime() - seriesAt) / 1_000_000} " +
                     "seasons=${seasons.size} expected=${expected.size} recordable=${recording != null && expected.isNotEmpty()}",
             )
             seasons
         }
+
+    private fun detailsOutcome(state: DetailsMetadataState?): String = when {
+        state == null -> "unread"
+        state.details is ShowDetails -> "show"
+        state.details != null -> "other"
+        state.failure != null -> "failed:${state.failure}"
+        else -> "absent:${state.freshness}"
+    }
 
     private fun identityLabel(held: Boolean): String = if (held) "held" else "resolved"
 

@@ -2,8 +2,8 @@ package dev.infusion.tv.configweb
 
 import dev.infusion.core.domain.collections.CollectionTile
 import dev.infusion.core.domain.home.HomeWidgetLimits
-import dev.infusion.core.domain.home.HomeWidgetRecord
 
+import dev.infusion.feature.configweb.AddonInstallIdentity
 import dev.infusion.feature.configweb.ConfigAddonCatalogState
 import dev.infusion.feature.configweb.ConfigAddonState
 import dev.infusion.feature.configweb.ConfigApplyResult
@@ -31,7 +31,11 @@ import dev.infusion.feature.vertical.addon.AddonReviewUi
 import dev.infusion.feature.vertical.home.HomeCatalogKey
 import dev.infusion.feature.vertical.home.HomeCatalogOption
 import dev.infusion.feature.vertical.home.HomeProviderHomePreference
+import dev.infusion.feature.vertical.home.HomeWidgetAvailability
 import dev.infusion.feature.vertical.home.WidgetAddOutcome
+import dev.infusion.feature.vertical.home.WidgetOrderOutcome
+import dev.infusion.feature.vertical.home.homeWidgetEntries
+import dev.infusion.tv.ui.screens.widgetSubtitle
 import kotlinx.coroutines.runBlocking
 
 internal class ConfigItemOperations(private val owners: TvConfigOwners) {
@@ -49,11 +53,20 @@ internal class ConfigItemOperations(private val owners: TvConfigOwners) {
         val installed = owners.addons.listVisibleAddons(viewer, primary)
         return when (operation.kind) {
             ConfigOperationKind.ADD -> {
+
+                if (operation.rowKey != ROW_ADDON) {
+                    return ConfigValidationError("rowKey", "this is not an add-on operation this build offers")
+                }
                 val url = textOf(operation) ?: return ConfigValidationError("value", "expected a manifest URL")
-                if (dev.infusion.feature.vertical.addon.AddonDeepLink.parse(url) == null) {
-                    ConfigValidationError("value", "this is not an add-on URL")
-                } else {
-                    null
+                when {
+                    dev.infusion.feature.vertical.addon.AddonDeepLink.parse(url) == null ->
+                        ConfigValidationError("value", "this is not an add-on URL")
+                    !AddonInstallIdentity.matches(operation.targetId, url) ->
+                        ConfigValidationError(
+                            "targetId",
+                            "an add-on installation identity is derived from the URL it submits",
+                        )
+                    else -> null
                 }
             }
             ConfigOperationKind.REMOVE, ConfigOperationKind.ENABLE, ConfigOperationKind.DISABLE,
@@ -401,30 +414,29 @@ internal class ConfigItemOperations(private val owners: TvConfigOwners) {
     )
 
     private fun reorderCatalogs(ids: List<String>): ConfigApplyResult {
-        val decoded = ids.mapNotNull { catalogIdOf(it) }
+        val decoded = ids.mapNotNull { catalogIdOf(it) }.map { Triple(it.first, it.second, it.third) }
         if (decoded.isEmpty()) return ConfigApplyResult.Failed("expected a catalog order")
         val profileId = owners.activeProfileId()
-        val viewer = owners.addons.viewerProfile()
-        val primary = owners.addons.primaryProfile()
-        val catalogs = owners.addons.catalogEntries(viewer, primary)
         val addonId = decoded.first().first
 
-        val slots = catalogs.filter { it.addonId == addonId }
-            .mapIndexed { index, entry -> entry to index }
-        val slotOrder = slots.map { it.first.sortOrder ?: it.second }.sorted()
-        decoded.forEachIndexed { index, triple ->
-            val entry = catalogs.firstOrNull {
-                it.addonId == triple.first && it.catalogType == triple.second && it.catalogId == triple.third
-            } ?: return ConfigApplyResult.Failed("that catalog is not available right now")
-            owners.addons.setCatalogPreference(
-                profileId = profileId,
-                addonId = entry.addonId,
-                catalogType = entry.catalogType,
-                catalogId = entry.catalogId,
-                sortOrder = slotOrder.getOrElse(index) { index },
-                visibleInDiscover = entry.visibleInDiscover,
-            )
+        if (decoded.any { it.first != addonId }) {
+            return ConfigApplyResult.Failed("one order may only name the catalogs of one add-on")
         }
+
+        val current = owners.addons.catalogEntries(
+            owners.addons.viewerProfile(),
+            owners.addons.primaryProfile(),
+        ).filter { it.addonId == addonId }
+        if (decoded.size != current.size ||
+            decoded.toSet() != current.map { Triple(it.addonId, it.catalogType, it.catalogId) }.toSet()
+        ) {
+            return ConfigApplyResult.Failed("the order must name every catalog of that add-on exactly once")
+        }
+
+        val visibility = current.associate {
+            Triple(it.addonId, it.catalogType, it.catalogId) to it.visibleInDiscover
+        }
+        writeCatalogOrder(profileId, decoded) { key -> visibility[key] ?: true }
         return if (catalogOrderMatches(addonId, decoded)) {
             ConfigApplyResult.Applied
         } else {
@@ -432,15 +444,30 @@ internal class ConfigItemOperations(private val owners: TvConfigOwners) {
         }
     }
 
-    private fun catalogOrderMatches(addonId: String, decoded: List<Triple<String, String, String>>): Boolean {
-        val viewer = owners.addons.viewerProfile()
-        val primary = owners.addons.primaryProfile()
-        val current = owners.addons.catalogEntries(viewer, primary)
-            .filter { it.addonId == addonId }
-            .sortedWith(compareBy({ it.sortOrder ?: Int.MAX_VALUE }, { it.catalogId }))
-            .map { Triple(it.addonId, it.catalogType, it.catalogId) }
-        return current == decoded
+    private fun writeCatalogOrder(
+        profileId: String,
+        ordered: List<Triple<String, String, String>>,
+        visibleFor: (Triple<String, String, String>) -> Boolean,
+    ) {
+        ordered.forEachIndexed { index, key ->
+            owners.addons.setCatalogPreference(
+                profileId = profileId,
+                addonId = key.first,
+                catalogType = key.second,
+                catalogId = key.third,
+                sortOrder = index,
+                visibleInDiscover = visibleFor(key),
+            )
+        }
     }
+
+    private fun catalogOrderOf(addonId: String): List<Triple<String, String, String>> =
+        owners.addons.catalogEntries(owners.addons.viewerProfile(), owners.addons.primaryProfile())
+            .filter { it.addonId == addonId }
+            .map { Triple(it.addonId, it.catalogType, it.catalogId) }
+
+    private fun catalogOrderMatches(addonId: String, decoded: List<Triple<String, String, String>>): Boolean =
+        catalogOrderOf(addonId) == decoded
 
     private fun setCatalogDiscoverVisibility(encoded: String, visible: Boolean): ConfigApplyResult {
         val catalog = catalogIdOf(encoded) ?: return ConfigApplyResult.Failed("expected a catalog identity")
@@ -450,22 +477,23 @@ internal class ConfigItemOperations(private val owners: TvConfigOwners) {
         val entry = entries.firstOrNull {
             it.catalogType == catalog.second && it.catalogId == catalog.third
         } ?: return ConfigApplyResult.Failed("that catalog is not available right now")
-        val slot = entries.sortedWith(compareBy({ it.sortOrder ?: Int.MAX_VALUE }, { it.catalogId }))
-            .map { it.addonId to it.catalogId }
-            .indexOf(entry.addonId to entry.catalogId)
-            .coerceAtLeast(0)
-        owners.addons.setCatalogPreference(
-            profileId = owners.activeProfileId(),
-            addonId = entry.addonId,
-            catalogType = entry.catalogType,
-            catalogId = entry.catalogId,
-            sortOrder = entry.sortOrder ?: slot,
-            visibleInDiscover = visible,
-        )
+
+        val order = entries.map { Triple(it.addonId, it.catalogType, it.catalogId) }
+        val visibility = entries.associate {
+            Triple(it.addonId, it.catalogType, it.catalogId) to it.visibleInDiscover
+        }
+        writeCatalogOrder(owners.activeProfileId(), order) { key ->
+            if (key == Triple(entry.addonId, entry.catalogType, entry.catalogId)) {
+                visible
+            } else {
+                visibility[key] ?: true
+            }
+        }
         val current = owners.addons.catalogEntries(viewer, primary).firstOrNull {
             it.addonId == entry.addonId && it.catalogType == entry.catalogType && it.catalogId == entry.catalogId
         } ?: return ConfigApplyResult.Failed("that catalog is not available right now")
-        return if (current.visibleInDiscover == visible) {
+
+        return if (current.visibleInDiscover == visible && catalogOrderOf(entry.addonId) == order) {
             ConfigApplyResult.Applied
         } else {
             ConfigApplyResult.Failed("the owner did not keep this value")
@@ -545,19 +573,16 @@ internal class ConfigItemOperations(private val owners: TvConfigOwners) {
 
     private fun reorderWidgets(profileId: String, ids: List<String>): ConfigApplyResult {
         val records = owners.widgets.widgetConfiguration(profileId).records
-        if (records.map { it.widgetId }.toSet() != ids.toSet()) {
+        if (records.size != ids.size || records.map { it.widgetId }.toSet() != ids.toSet()) {
             return ConfigApplyResult.Failed("the order must name every created Home row exactly once")
         }
 
-        val working = records.map { it.widgetId }.toMutableList()
-        ids.forEachIndexed { target, id ->
-            while (true) {
-                val index = working.indexOf(id)
-                if (index < 0) return ConfigApplyResult.Failed("that Home row does not exist")
-                if (index <= target) break
-                owners.widgets.moveWidget(profileId, working[index], -1)
-                working.add(target, working.removeAt(index))
-            }
+        when (owners.widgets.setWidgetOrder(profileId, ids)) {
+            WidgetOrderOutcome.APPLIED -> Unit
+            WidgetOrderOutcome.INVALID_MEMBERSHIP ->
+                return ConfigApplyResult.Failed("the order must name every created Home row exactly once")
+            WidgetOrderOutcome.CROSSES_DESTINATION ->
+                return ConfigApplyResult.Failed("a Home row keeps its own page's positions")
         }
         val current = owners.widgets.widgetConfiguration(profileId).records.map { it.widgetId }
         return if (current == ids) {
@@ -706,21 +731,33 @@ internal class ConfigItemOperations(private val owners: TvConfigOwners) {
         val first = decoded.firstOrNull() ?: return ConfigApplyResult.Failed("expected a collection row order")
         val holder = owners.collectionRows
         selectPage(holder, first)?.let { return ConfigApplyResult.Failed(it) }
-        val working = currentRows(profileId, first).map { it.rowKey }.toMutableList()
-        if (working.toSet() != decoded.map { it.rowKey }.toSet()) {
+
+        if (decoded.any {
+                it.packId != first.packId || it.groupKey != first.groupKey || it.tileKey != first.tileKey
+            }
+        ) {
+            return ConfigApplyResult.Failed("one order may only name the rows of one collection page")
+        }
+        val current = currentRows(profileId, first).map { it.rowKey }
+        if (current.size != decoded.size || current.toSet() != decoded.map { it.rowKey }.toSet()) {
             return ConfigApplyResult.Failed("the order must name every row of the page once")
         }
-        decoded.forEachIndexed { target, id ->
-
-            while (true) {
-                val index = working.indexOf(id.rowKey)
-                if (index < 0) return ConfigApplyResult.Failed("that collection row does not exist")
-                if (index <= target) break
-                holder.moveRow(working[index], -1)
-                working.add(target, working.removeAt(index))
-            }
-        }
         val expected = decoded.map { it.rowKey }
+
+        expected.forEachIndexed { target, rowKey ->
+
+            val keys = publishedRowKeys()
+                ?: return ConfigApplyResult.Failed("the owner did not publish this page's rows")
+            val index = keys.indexOf(rowKey)
+            if (index < 0) return ConfigApplyResult.Failed("that collection row does not exist")
+            if (index == target) return@forEachIndexed
+            holder.moveRow(rowKey, target - index)
+            val reached = awaitUntil {
+                val published = holder.state.value.rows.map { it.rowKey }
+                published.isNotEmpty() && published.indexOf(rowKey) == target
+            }
+            if (!reached) return ConfigApplyResult.Failed("the owner did not keep this order")
+        }
 
         val applied = awaitUntil { currentRows(profileId, first).map { it.rowKey } == expected }
         return if (applied) {
@@ -735,15 +772,30 @@ internal class ConfigItemOperations(private val owners: TvConfigOwners) {
         id: CollectionRowId,
     ): String? {
         holder.selectPack(id.packId)
-        if (!awaitUntil { holder.state.value.selectedPackId == id.packId }) {
+        if (!awaitUntil {
+                val state = holder.state.value
+                state.selectedPackId == id.packId && state.selectedGroupKey == null &&
+                    state.selectedTileKey == null && state.rows.isEmpty()
+            }
+        ) {
             return "that collection pack is not imported"
         }
         holder.selectGroup(id.groupKey)
-        if (!awaitUntil { holder.state.value.selectedGroupKey == id.groupKey }) {
+        if (!awaitUntil {
+                val state = holder.state.value
+                state.selectedGroupKey == id.groupKey && state.selectedTileKey == null &&
+                    state.rows.isEmpty()
+            }
+        ) {
             return "that collection group does not exist"
         }
         holder.selectTile(id.tileKey)
-        if (!awaitUntil { holder.state.value.selectedTileKey == id.tileKey }) {
+
+        if (!awaitUntil {
+                val state = holder.state.value
+                state.selectedTileKey == id.tileKey && state.rows.isNotEmpty()
+            }
+        ) {
             return "that collection page does not exist"
         }
         return null
@@ -751,6 +803,15 @@ internal class ConfigItemOperations(private val owners: TvConfigOwners) {
 
     private fun currentRows(profileId: String, id: CollectionRowId): List<ConfigCollectionRowState> =
         rowsOf(profileId, id.packId, id.groupKey, id.tileKey)
+
+    private fun publishedRowKeys(): List<String>? {
+        var keys: List<String> = emptyList()
+        val published = awaitUntil {
+            keys = owners.collectionRows.state.value.rows.map { it.rowKey }
+            keys.isNotEmpty()
+        }
+        return if (published) keys else null
+    }
 
     private fun currentRowEntry(profileId: String, id: CollectionRowId): ConfigCollectionRowState? =
         currentRows(profileId, id).firstOrNull { it.rowKey == id.rowKey }
@@ -851,7 +912,6 @@ internal class ConfigItemOperations(private val owners: TvConfigOwners) {
 
     private fun catalogsOf(catalogs: List<AddonCatalogEntryUi>, addonId: String): List<ConfigAddonCatalogState> =
         catalogs.filter { it.addonId == addonId }
-            .sortedWith(compareBy({ it.sortOrder ?: Int.MAX_VALUE }, { it.catalogId }))
             .mapIndexed { index, entry ->
                 ConfigAddonCatalogState(
                     catalogType = entry.catalogType,
@@ -892,23 +952,25 @@ internal class ConfigItemOperations(private val owners: TvConfigOwners) {
 
     fun widgetsState(): List<ConfigWidgetState> {
         val profileId = owners.activeProfileId()
-        return owners.widgets.widgetConfiguration(profileId).records.mapIndexed { index, record ->
+        val viewer = owners.widgets.viewerProfile()
+        val primary = owners.widgets.primaryProfile()
+        val entries = homeWidgetEntries(
+            configuration = owners.widgets.widgetConfiguration(profileId),
+            destinations = owners.widgets.destinations(),
+            availableCatalogs = owners.widgets.availableExternalCatalogs(viewer, primary),
+            availablePublicProviders = owners.widgets.publicListProviders(),
+            availableCollectionGroups = owners.widgets.availableCollectionGroups(profileId),
+        )
+        return entries.mapIndexed { index, entry ->
             ConfigWidgetState(
-                widgetId = record.widgetId,
-                label = widgetLabel(record, index),
+                widgetId = entry.widgetId,
+                label = entry.displayTitle,
                 position = index,
+                destinationId = entry.destinationId,
+                destinationLabel = entry.destinationDisplayName,
+                detail = widgetSubtitle(entry),
+                available = entry.availability == HomeWidgetAvailability.AVAILABLE,
             )
-        }
-    }
-
-    private fun widgetLabel(record: HomeWidgetRecord, index: Int): String {
-        val title = record.displayTitle?.trim()
-        if (!title.isNullOrEmpty()) return title
-        return when (val source = record.source) {
-            is dev.infusion.core.domain.home.HomeWidgetSourceRef.ExternalCatalog ->
-                "${source.catalogType.replaceFirstChar { it.uppercase() }} — ${source.catalogId}"
-            is dev.infusion.core.domain.home.HomeWidgetSourceRef.CollectionGroup -> "Collection page"
-            else -> "Home row ${index + 1}"
         }
     }
 
@@ -961,24 +1023,82 @@ internal class ConfigItemOperations(private val owners: TvConfigOwners) {
     fun pagesState(): List<ConfigCollectionPageState> {
         val profileId = owners.activeProfileId()
         val packs = owners.collectionPackStore.read(profileId).packs
-        val pages = ArrayList<ConfigCollectionPageState>()
+        val named = ArrayList<PageNaming>()
         for (pack in packs) {
+            if (named.size >= MAX_COLLECTION_PAGES) break
+
+            val packName = redactLabel(pack.name.ifBlank { pack.packId })
             for (group in pack.groups) {
+                if (named.size >= MAX_COLLECTION_PAGES) break
+                val groupName = redactLabel(group.title.ifBlank { group.groupKey })
                 for (tile in group.tiles) {
-                    if (pages.size >= MAX_COLLECTION_PAGES) return pages
-                    val rows = rowsOf(profileId, pack.packId, group.groupKey, tile.tileKey)
-                    pages += ConfigCollectionPageState(
+                    if (named.size >= MAX_COLLECTION_PAGES) break
+                    named += PageNaming(
                         packId = pack.packId,
                         groupKey = group.groupKey,
                         tileKey = tile.tileKey,
-                        title = group.title.ifBlank { tile.title.ifBlank { tile.tileKey } },
-                        rows = rows.take(MAX_COLLECTION_ROWS_PER_PAGE),
-                        truncated = rows.size > MAX_COLLECTION_ROWS_PER_PAGE,
+                        packName = packName,
+                        groupName = groupName,
+                        title = redactLabel(tile.title.ifBlank { tile.tileKey }),
                     )
                 }
             }
         }
-        return pages
+        return labelPages(named).map { page ->
+            val rows = rowsOf(profileId, page.packId, page.groupKey, page.tileKey)
+            ConfigCollectionPageState(
+                packId = page.packId,
+                groupKey = page.groupKey,
+                tileKey = page.tileKey,
+                title = page.title,
+                rows = rows.take(MAX_COLLECTION_ROWS_PER_PAGE),
+                truncated = rows.size > MAX_COLLECTION_ROWS_PER_PAGE,
+                packName = page.packName,
+                groupName = page.groupName,
+                label = page.label,
+            )
+        }
+    }
+
+    fun collectionPagesTruncated(): Boolean {
+        val packs = owners.collectionPackStore.read(owners.activeProfileId()).packs
+        var pages = 0
+        for (pack in packs) {
+            for (group in pack.groups) pages += group.tiles.size
+        }
+        return pages > MAX_COLLECTION_PAGES
+    }
+
+    private data class PageNaming(
+        val packId: String,
+        val groupKey: String,
+        val tileKey: String,
+        val packName: String,
+        val groupName: String,
+        val title: String,
+        val label: String = "",
+    )
+
+    private fun labelPages(pages: List<PageNaming>): List<PageNaming> {
+        if (pages.isEmpty()) return pages
+        val multiPack = pages.map { it.packId }.distinct().size > 1
+        val base = pages.map { page ->
+            if (multiPack) "${page.packName} · ${page.groupName} · ${page.title}"
+            else "${page.groupName} · ${page.title}"
+        }
+        return pages.mapIndexed { index, page ->
+            val baseLabel = base[index]
+            val sameLabel = base.indices.filter { base[it] == baseLabel }
+            val label = when {
+                sameLabel.size <= 1 -> baseLabel
+
+                sameLabel.count { pages[it].packId == page.packId } <= 1 ->
+                    "$baseLabel · ${page.packId}"
+
+                else -> "$baseLabel · ${page.packId} · ${page.tileKey}"
+            }
+            page.copy(label = label)
+        }
     }
 
     private fun rowsOf(
@@ -1138,7 +1258,8 @@ internal class ConfigItemOperations(private val owners: TvConfigOwners) {
         const val ROW_COLLECTION_ROW_ORDER: String = "row_order"
 
         const val IMPORT_FAILED_PREFIX: String = "Import failed"
-        const val MAX_COLLECTION_PAGES: Int = 64
+
+        const val MAX_COLLECTION_PAGES: Int = 1024
         const val MAX_COLLECTION_ROWS_PER_PAGE: Int = 64
     }
 }

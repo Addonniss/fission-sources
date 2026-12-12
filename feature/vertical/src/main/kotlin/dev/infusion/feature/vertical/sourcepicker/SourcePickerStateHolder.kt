@@ -2,9 +2,12 @@ package dev.infusion.feature.vertical.sourcepicker
 
 import dev.infusion.core.domain.candidate.CandidateResolverPort
 import dev.infusion.core.domain.candidate.ResolutionPhase
+import dev.infusion.core.domain.catalog.LastPlayedSource
 import dev.infusion.core.model.EditionId
 import dev.infusion.core.model.PlayableCandidate
 import dev.infusion.core.model.TitleId
+import dev.infusion.feature.vertical.model.LastPlayedLookupPhase
+import dev.infusion.feature.vertical.model.LastPlayedTabState
 import dev.infusion.feature.vertical.model.PickerResolution
 import dev.infusion.feature.vertical.model.PickerRow
 import dev.infusion.feature.vertical.model.PickerRowState
@@ -13,6 +16,7 @@ import dev.infusion.feature.vertical.model.SelectionPolicy
 import dev.infusion.feature.vertical.model.SelectionResult
 import dev.infusion.feature.vertical.model.SourcePickerUiState
 import dev.infusion.source.aggregation.resolve.ProviderResolutionState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -31,6 +35,11 @@ class SourcePickerStateHolder(
     providerStates: StateFlow<Map<String, ProviderResolutionState>>? = null,
 
     private val onSelectionPersisted: ((PlayableCandidate) -> Unit)? = null,
+
+    private val lastPlayedProfileId: String? = null,
+    private val lastPlayedUnitKey: String? = null,
+
+    private val lastPlayedLookup: (suspend (profileId: String, unitKey: String) -> LastPlayedSource?)? = null,
 ) {
 
     private val _state = MutableStateFlow(
@@ -48,25 +57,35 @@ class SourcePickerStateHolder(
 
     private val rememberedRowByTab = LinkedHashMap<String, String>()
 
+    private var lastPlayedJob: Job? = null
+    private var lastPlayedRecord: LastPlayedSource? = null
+    private var lastPlayedState: LastPlayedTabState = LastPlayedTabState.Absent
+    private var lastPlayedMatchSignature: LastPlayedMatchSignature? = null
+    private var lastPlayedInitialFocusApplied = false
+
     private var resolutionComplete = false
 
     init {
         if (providerStates != null) {
             scope.launch {
                 providerStates.collect { states ->
-                    _state.value = _state.value.copy(
-                        providerStates = states.mapValues { (_, s) ->
-                            when (s) {
-                                is ProviderResolutionState.Pending -> "pending"
-                                is ProviderResolutionState.Resolved -> "resolved:${s.candidateCount}"
-                                is ProviderResolutionState.Failed -> "failed:${s.reason}"
-                            }
-                        },
-                    )
+                    val projected = states.mapValues { (_, s) ->
+                        when (s) {
+                            is ProviderResolutionState.Pending -> "pending"
+                            is ProviderResolutionState.Resolved -> "resolved:${s.candidateCount}"
+                            is ProviderResolutionState.Failed -> "failed:${s.reason}"
+                        }
+                    }
+                    val rememberedSourceId = lastPlayedRecord?.sourceId
+                    val previousStatus = _state.value.providerStates[rememberedSourceId]
+                    _state.value = _state.value.copy(providerStates = projected)
+
+                    onProviderStatesChanged(previousStatus)
                 }
             }
         }
         startResolution()
+        startLastPlayedLookup()
     }
 
     companion object {
@@ -80,6 +99,8 @@ class SourcePickerStateHolder(
         autoplayJob?.cancel()
         resolutionComplete = false
         autoplayCommitted = false
+
+        lastPlayedMatchSignature = null
 
         resolveJob = scope.launch {
             _state.value = _state.value.copy(
@@ -102,18 +123,8 @@ class SourcePickerStateHolder(
                         rows = relabelProviderInstances(mergeRows(rows, phase.candidates, phase.complete))
                         resolutionComplete = phase.complete
 
-                        val tabs = deriveTabs(rows, allEnabled = resolutionComplete)
-                        val activeTab = resolveActiveTab(tabs, _state.value.activeTabKey)
-                        val visible = visibleRows(rows, activeTab)
-                        updateFocusedKeyAfterArrival(visible)
-                        _state.value = _state.value.copy(
-                            resolution = PickerResolution.Resolved(rows, phase.complete),
-
-                            notices = phase.notices,
-                            tabs = tabs,
-                            activeTabKey = activeTab,
-                            visibleRows = visible,
-                        )
+                        recomputeLastPlayed()
+                        publishResolvedFrame(phase.notices)
 
                         maybeOpenAutoplayWindow()
                     }
@@ -135,6 +146,8 @@ class SourcePickerStateHolder(
     fun cancel() {
         resolveJob?.cancel()
         autoplayJob?.cancel()
+
+        lastPlayedJob?.cancel()
         resolutionComplete = false
         autoplayCommitted = false
         _state.value = _state.value.copy(
@@ -223,6 +236,8 @@ class SourcePickerStateHolder(
     }
 
     fun select(key: String): SelectionResult {
+
+        if (key == LastPlayedMatcher.ROW_KEY) return selectLastPlayed(key)
         val current = _state.value
         val row = rows.firstOrNull { it.key == key } ?: return SelectionResult.Blocked(key, PickerRowState.Loading)
         val blockedAttempt = { rowState: PickerRowState ->
@@ -268,6 +283,27 @@ class SourcePickerStateHolder(
         return select(key)
     }
 
+    private fun selectLastPlayed(key: String): SelectionResult {
+        val current = _state.value
+        val rowState = LastPlayedMatcher.row(current.lastPlayed)?.state ?: PickerRowState.Loading
+        if (current.policy == SelectionPolicy.MANUAL && current.focusedKey != key) {
+            return SelectionResult.Blocked(key, rowState)
+        }
+        val ready = (rowState as? PickerRowState.Ready)?.candidate
+        if (ready == null) {
+            _state.value = current.copy(attemptedKeys = current.attemptedKeys + key)
+            return SelectionResult.Blocked(key, rowState)
+        }
+        autoplayJob?.cancel()
+        autoplayCommitted = true
+        _state.value = current.copy(
+            attemptedKeys = current.attemptedKeys + key,
+            autoplayCountdownMs = null,
+        )
+        onSelectionPersisted?.invoke(ready)
+        return SelectionResult.Started(ready)
+    }
+
     private fun maybeOpenAutoplayWindow() {
         val current = _state.value
         if (current.autoplayCountdownMs != null) return
@@ -275,6 +311,8 @@ class SourcePickerStateHolder(
 
         if (current.policy != SelectionPolicy.AUTOPLAY) return
         if (!resolutionComplete) return
+
+        if (current.activeTabKey == PickerTab.LAST_PLAYED_KEY) return
         val eligible = current.visibleRows.firstOrNull { isEnabled(it) } ?: return
         openAutoplayWindow(eligible.key)
     }
@@ -306,21 +344,168 @@ class SourcePickerStateHolder(
         }
     }
 
-    private fun updateFocusedKeyAfterArrival(visible: List<PickerRow>) {
-        if (userMovedFocus) return
+    private fun publishResolvedFrame(notices: List<dev.infusion.core.model.ProviderNotice>) {
         val current = _state.value
-        val currentKey = current.focusedKey
-        if (currentKey != null && currentKey != CANCEL_KEY) {
-            val isTabKey = current.tabs.any { it.key == currentKey }
-            val stillVisible = visible.any { it.key == currentKey }
-            if (isTabKey || stillVisible) return
+        val tabs = deriveTabs(rows, allEnabled = resolutionComplete)
+
+        var activeTab = resolveActiveTab(tabs, current.activeTabKey)
+        var visible = visibleRows(rows, activeTab)
+        var focusedKey = current.focusedKey
+
+        val lookupPending = current.lastPlayedLookup == LastPlayedLookupPhase.PENDING
+        if (!userMovedFocus && !lookupPending) {
+            if (!lastPlayedInitialFocusApplied) {
+                lastPlayedInitialFocusApplied = true
+                if (current.lastPlayedLookup == LastPlayedLookupPhase.FOUND &&
+                    lastPlayedState !is LastPlayedTabState.Absent
+                ) {
+                    activeTab = PickerTab.LAST_PLAYED_KEY
+                    visible = visibleRows(rows, activeTab)
+                    focusedKey = LastPlayedMatcher.ROW_KEY
+                } else {
+                    focusedKey = preservedOrFirstTarget(current, tabs, activeTab, visible, focusedKey)
+                }
+            } else {
+                focusedKey = preservedOrFirstTarget(current, tabs, activeTab, visible, focusedKey)
+            }
         }
-        val first = firstFocusableKey(visible) ?: return
-        _state.value = current.copy(focusedKey = first)
+
+        _state.value = current.copy(
+            resolution = PickerResolution.Resolved(rows, resolutionComplete),
+
+            notices = notices,
+            tabs = tabs,
+            activeTabKey = activeTab,
+            visibleRows = visible,
+            focusedKey = focusedKey,
+            lastPlayed = lastPlayedState,
+        )
+    }
+
+    private fun preservedOrFirstTarget(
+        current: SourcePickerUiState,
+        tabs: List<PickerTab>,
+        activeTab: String,
+        visible: List<PickerRow>,
+        focusedKey: String?,
+    ): String? {
+        if (focusedKey != null && focusedKey != CANCEL_KEY) {
+            val isTabKey = tabs.any { it.key == focusedKey } || focusedKey == activeTab
+            val stillVisible = visible.any { it.key == focusedKey }
+            if (isTabKey || stillVisible) return focusedKey
+        }
+        return firstFocusableKey(visible) ?: focusedKey
     }
 
     private fun firstFocusableKey(visible: List<PickerRow>): String? =
         visible.firstOrNull { isEnabled(it) }?.key ?: visible.firstOrNull()?.key
+
+    private fun startLastPlayedLookup() {
+        val profileId = lastPlayedProfileId
+        val unitKey = lastPlayedUnitKey
+        val lookup = lastPlayedLookup
+        if (profileId == null || unitKey == null || lookup == null) {
+            lastPlayedRecord = null
+            lastPlayedState = LastPlayedTabState.Absent
+            publishLastPlayedPhase(LastPlayedLookupPhase.ABSENT)
+            return
+        }
+        publishLastPlayedPhase(LastPlayedLookupPhase.PENDING)
+        lastPlayedJob = scope.launch {
+            val record = try {
+                lookup(profileId, unitKey)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (failure: Throwable) {
+
+                publishLastPlayedPhase(LastPlayedLookupPhase.FAILURE)
+                resolveInitialFocusAfterLookup()
+                return@launch
+            }
+            lastPlayedRecord = record
+            if (record == null) {
+                lastPlayedState = LastPlayedTabState.Absent
+                publishLastPlayedPhase(LastPlayedLookupPhase.ABSENT)
+            } else {
+
+                lastPlayedMatchSignature = null
+                recomputeLastPlayed()
+                publishLastPlayedPhase(LastPlayedLookupPhase.FOUND)
+            }
+            resolveInitialFocusAfterLookup()
+        }
+    }
+
+    private fun publishLastPlayedPhase(phase: LastPlayedLookupPhase) {
+        _state.value = _state.value.copy(lastPlayedLookup = phase, lastPlayed = lastPlayedState)
+    }
+
+    private fun resolveInitialFocusAfterLookup() {
+        if (_state.value.resolution !is PickerResolution.Resolved) return
+
+        publishResolvedFrame(_state.value.notices)
+    }
+
+    private fun recomputeLastPlayed() {
+        val record = lastPlayedRecord
+        if (record == null) {
+            lastPlayedState = LastPlayedTabState.Absent
+            lastPlayedMatchSignature = null
+            return
+        }
+        val sourceRows = rows.filter { it.providerKey == record.sourceId }
+        val providerStatus = _state.value.providerStates[record.sourceId]
+        val signature = LastPlayedMatchSignature(
+            candidateKeys = sourceRows.map { it.key },
+            declarationInputs = LastPlayedMatcher.declarationInputsOf(sourceRows),
+            providerStatus = providerStatus,
+            resolutionComplete = resolutionComplete,
+        )
+        if (signature == lastPlayedMatchSignature) return
+        lastPlayedMatchSignature = signature
+        lastPlayedState = LastPlayedMatcher.resolve(
+            record = record,
+            sourceRows = sourceRows,
+            providerStatus = providerStatus,
+            resolutionComplete = resolutionComplete,
+        )
+    }
+
+    private fun onProviderStatesChanged(previousStatus: String?) {
+        val record = lastPlayedRecord ?: return
+        val current = _state.value
+        if (current.providerStates[record.sourceId] == previousStatus) return
+
+        if (current.resolution !is PickerResolution.Resolved) return
+        recomputeLastPlayed()
+        publishLastPlayedPresentation()
+    }
+
+    private fun publishLastPlayedPresentation() {
+        val current = _state.value
+        val visible = if (current.activeTabKey == PickerTab.LAST_PLAYED_KEY) {
+            listOfNotNull(lastPlayedRow())
+        } else {
+            current.visibleRows
+        }
+        _state.value = current.copy(lastPlayed = lastPlayedState, visibleRows = visible)
+    }
+
+    private fun lastPlayedRow(): PickerRow? {
+        val present = lastPlayedState as? LastPlayedTabState.Present ?: return null
+        val fallbackLabel = rows
+            .firstOrNull { it.providerKey == present.record.sourceId }
+            ?.providerInstanceLabel
+        return LastPlayedMatcher.row(present, fallbackLabel)
+    }
+
+    private data class LastPlayedMatchSignature(
+        val candidateKeys: List<String>,
+
+        val declarationInputs: List<List<String?>>,
+        val providerStatus: String?,
+        val resolutionComplete: Boolean,
+    )
 
     private fun mergeRows(
         existing: List<PickerRow>,
@@ -334,6 +519,10 @@ class SourcePickerStateHolder(
     private fun deriveTabs(rows: List<PickerRow>, allEnabled: Boolean): List<PickerTab> {
         val tabs = ArrayList<PickerTab>()
         tabs.add(PickerTab.ALL.copy(count = rows.size, enabled = allEnabled))
+
+        if (lastPlayedState !is LastPlayedTabState.Absent) {
+            tabs.add(PickerTab.LAST_PLAYED.copy(count = 1))
+        }
         val seen = HashSet<String>()
         for (row in rows) {
             val providerKey = row.providerKey ?: continue
@@ -374,6 +563,10 @@ class SourcePickerStateHolder(
     }
 
     private fun visibleRows(rows: List<PickerRow>, activeTabKey: String): List<PickerRow> {
+
+        if (activeTabKey == PickerTab.LAST_PLAYED_KEY) {
+            return listOfNotNull(lastPlayedRow())
+        }
         if (activeTabKey == PickerTab.ALL_KEY) return allOrderedBySizeDescending(rows)
         val providerSourceId = activeTabKey
             .takeIf { it.startsWith(PROVIDER_TAB_PREFIX) }
