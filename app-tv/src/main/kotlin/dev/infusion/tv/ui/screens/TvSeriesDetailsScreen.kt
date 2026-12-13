@@ -230,6 +230,12 @@ fun TvSeriesDetailsScreen(
         }
     }
 
+    val canonicalPresentedSeason = canonical?.selectedSeasonNumber
+    LaunchedEffect(canonicalPresentedSeason, canonicalSeasonsPrimary, state.seasons.size) {
+        val season = canonicalPresentedSeason ?: return@LaunchedEffect
+        if (canonicalSeasonsPrimary) stateHolder.demandSeasonPlayability(season)
+    }
+
     LaunchedEffect(restoreSeasonNumber, canonicalSeasonsPrimary, canonicalHolder) {
         if (canonicalSeasonsPrimary && restoreSeasonNumber != null) {
             val holder = canonicalHolder ?: return@LaunchedEffect

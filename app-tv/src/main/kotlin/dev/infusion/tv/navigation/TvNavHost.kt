@@ -2981,7 +2981,7 @@ private fun TvNavContent(
                 val nextEpisodeTitleId = next.episodeTitleId
                 LaunchedEffect(next, nextEpisodeTitleId) {
 
-                    player.release()
+                    disposeTvPlayerDestination(player)
                     startTitlePlayback(
                         container = container,
                         navController = navController,

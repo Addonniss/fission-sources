@@ -2,12 +2,16 @@ package dev.infusion.feature.vertical.details
 
 import dev.infusion.core.domain.catalog.CatalogEntry
 import dev.infusion.core.domain.catalog.CatalogImage
+import dev.infusion.core.domain.catalog.CatalogPage
 import dev.infusion.core.domain.catalog.CatalogPort
 import dev.infusion.core.domain.watch.EpisodeCatalogEntry
 import dev.infusion.core.domain.watch.NextUnwatchedDerivation
+import dev.infusion.core.domain.watch.SeriesContinuationDemand
 import dev.infusion.core.domain.watch.WatchStateRepository
 import dev.infusion.core.model.TitleId
 import dev.infusion.core.model.watch.WatchKey
+import dev.infusion.core.model.watch.WatchState
+import dev.infusion.core.model.watch.WatchStatus
 import dev.infusion.feature.vertical.model.EpisodeIdentityUi
 import dev.infusion.feature.vertical.model.EpisodeRowUi
 import dev.infusion.feature.vertical.model.SeasonEpisodesPhase
@@ -20,14 +24,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class SeriesDetailsStateHolder(
     private val titleId: TitleId,
     private val catalog: CatalogPort,
-    watchStateRepository: WatchStateRepository,
+    private val watchStateRepository: WatchStateRepository,
     private val scope: CoroutineScope,
     refresh: (suspend () -> Unit)? = null,
 
@@ -49,6 +56,24 @@ class SeriesDetailsStateHolder(
     private var hierarchyAttempts = 0
 
     private var seasonSelectionIsUserOwned = false
+
+    private val walkMutex = Mutex()
+    private val seasonPages = mutableMapOf<String, CatalogPage?>()
+    private val walkedSeasons = mutableMapOf<Int, List<Int>>()
+
+    private fun beginHierarchyAttempt() {
+        seasonPages.clear()
+        walkedSeasons.clear()
+    }
+
+    @Volatile
+    private var hierarchySources: List<HierarchySource> = emptyList()
+
+    fun demandSeasonPlayability(seasonNumber: Int) {
+        scope.launch {
+            walkMutex.withLock { ensureSeasonProjectedLocked(seasonNumber) }
+        }
+    }
 
     fun retry() {
 
@@ -89,13 +114,16 @@ class SeriesDetailsStateHolder(
         scope.launch {
             combine(watchStateRepository.observeAll(), _state) { watchStates, state ->
                 watchStates to state.episodesByKey
-            }.collect { (watchStates, episodesByKey) ->
+            }.collect { (watchStates, _) ->
+
+                settleContinuationDemand(watchStates)
+                val current = _state.value
+                val byKey = watchStates.associateBy { it.watchKey }
                 val nextUnwatched = NextUnwatchedDerivation.deriveNextUnwatched(
-                    episodesByKey.values.toList(),
-                    watchStates.associateBy { it.watchKey },
+                    current.episodesByKey.values.toList(),
+                    byKey,
                 )
 
-                val byKey = watchStates.associateBy { it.watchKey }
                 val nextUnwatchedUi = nextUnwatched?.let {
                     EpisodeIdentityUi(
                         seriesTitleId = it.seriesTitleId,
@@ -104,10 +132,10 @@ class SeriesDetailsStateHolder(
                         episodeTitleId = it.episodeTitleId,
                     )
                 }
-                _state.update { current ->
-                    current.copy(
+                _state.update { state ->
+                    state.copy(
                         nextUnwatched = nextUnwatchedUi,
-                        episodes = current.episodes.map { row ->
+                        episodes = state.episodes.map { row ->
                             row.copy(
                                 watchedStatus = watchedOf(byKey[WatchKey.episode(titleId, row.seasonNumber, row.episodeNumber)]),
                             )
@@ -143,7 +171,9 @@ class SeriesDetailsStateHolder(
                     episodesPhase = SeasonEpisodesPhase.Loading,
                 )
             }
-            loadEpisodes(seasonNumber)
+            walkMutex.withLock {
+                loadEpisodesLocked(seasonNumber)
+            }
         }
     }
 
@@ -166,62 +196,24 @@ class SeriesDetailsStateHolder(
         scope.launch { loadHierarchy() }
     }
 
-    private suspend fun loadHierarchy() {
+    private suspend fun loadHierarchy() = walkMutex.withLock { loadHierarchyLocked() }
+
+    private suspend fun loadHierarchyLocked() {
+
+        beginHierarchyAttempt()
 
         _state.update { it.copy(hierarchy = SeriesHierarchyPhase.Loading) }
         hierarchyAttempts += 1
-        val failureProvider = hierarchyFailureProvider
         val seriesNativeId = withContext(ioDispatcher) { catalog.nativeItemIdFor(titleId) }
         if (seriesNativeId == null) {
 
-            val failure = failureProvider?.let { withContext(ioDispatcher) { it() } }
-            if (failure != null) {
-                _state.update { current ->
-                    current.copy(
-                        hierarchy = failure,
-                        seasons = emptyList(),
-                        episodesByKey = emptyMap(),
-                        initialFocusKey = "retry",
-                    )
-                }
-                return
-            }
-
-            _state.update {
-                it.copy(
-                    hierarchy = SeriesHierarchyPhase.Empty,
-                    seasons = emptyList(),
-                    episodesByKey = emptyMap(),
-                    initialFocusKey = "back",
-                )
-            }
-            reattemptHierarchyIfUnresolved()
+            publishUnresolvedHierarchy()
             return
         }
         val childrenPage = withContext(ioDispatcher) { catalog.children(seriesNativeId, 0, 200) }
         if (childrenPage == null) {
 
-            val failure = failureProvider?.let { withContext(ioDispatcher) { it() } }
-            if (failure != null) {
-                _state.update { current ->
-                    current.copy(
-                        hierarchy = failure,
-                        seasons = emptyList(),
-                        episodesByKey = emptyMap(),
-                        initialFocusKey = "retry",
-                    )
-                }
-                return
-            }
-            _state.update {
-                it.copy(
-                    hierarchy = SeriesHierarchyPhase.Empty,
-                    seasons = emptyList(),
-                    episodesByKey = emptyMap(),
-                    initialFocusKey = "back",
-                )
-            }
-            reattemptHierarchyIfUnresolved()
+            publishUnresolvedHierarchy()
             return
         }
         val seasons = childrenPage.entries
@@ -241,18 +233,14 @@ class SeriesDetailsStateHolder(
             )
         }
 
-        val baseEpisodes = episodesFor(catalog, seasons)
-        val episodesByKey: Map<WatchKey, EpisodeCatalogEntry> = LinkedHashMap(baseEpisodes).apply {
-            for (extra in additionalHierarchies) {
-                val extraNative = withContext(ioDispatcher) { extra.nativeItemIdFor(titleId) }
-                    ?.takeIf { it.isNotBlank() } ?: continue
-                val extraSeasons = withContext(ioDispatcher) {
-                    extra.children(extraNative, 0, 200)?.entries ?: emptyList()
-                }
-                if (extraSeasons.isEmpty()) continue
-                for ((key, entry) in episodesFor(extra, extraSeasons)) putIfAbsent(key, entry)
-            }
-        }.toMap()
+        hierarchySources = buildHierarchySources(seasons)
+        val settlement = settleContinuationDemandLocked(currentWatchStates())
+        if (settlement.unavailableSeason != null) {
+
+            publishUnresolvedHierarchy(seasonFailure = settlement.unavailableFailure)
+            return
+        }
+        val episodesByKey = settlement.episodes
 
         val firstSeason = seasonRows.firstOrNull()
         _state.update { current ->
@@ -270,48 +258,224 @@ class SeriesDetailsStateHolder(
         if (seasonRows.isEmpty()) reattemptHierarchyIfUnresolved()
 
         firstSeason?.seasonNumber?.let { seasonNumber ->
-            loadEpisodes(seasonNumber)
+            loadEpisodesLocked(seasonNumber)
         }
 
     }
 
-    private suspend fun episodesFor(
-        source: CatalogPort,
-        seasons: List<CatalogEntry>,
-    ): Map<WatchKey, EpisodeCatalogEntry> {
-        val byKey = LinkedHashMap<WatchKey, EpisodeCatalogEntry>()
-        for (season in seasons) {
-            val seasonNative = season.nativeItemId.takeIf { it.isNotBlank() } ?: continue
-            val seasonNumber = season.seasonNumber ?: continue
-            val episodes = withContext(ioDispatcher) {
-                source.children(seasonNative, 0, 200)?.entries ?: emptyList()
+    private data class HierarchySource(
+        val port: CatalogPort,
+
+        val seasons: Map<Int, String>,
+    )
+
+    private suspend fun buildHierarchySources(baseSeasons: List<CatalogEntry>): List<HierarchySource> {
+        val sources = ArrayList<HierarchySource>(1 + additionalHierarchies.size)
+        sources += HierarchySource(catalog, seasonAddresses(baseSeasons))
+        for (extra in additionalHierarchies) {
+            val extraNative = withContext(ioDispatcher) { extra.nativeItemIdFor(titleId) }
+                ?.takeIf { it.isNotBlank() } ?: continue
+            val extraSeasons = withContext(ioDispatcher) {
+                extra.children(extraNative, 0, 200)?.entries ?: emptyList()
             }
-            for (episode in episodes) {
-                val episodeNumber = episode.episodeNumber ?: continue
-                val episodeTitleId = episode.titleId ?: continue
-                byKey.putIfAbsent(
-                    WatchKey.episode(titleId, seasonNumber, episodeNumber),
-                    EpisodeCatalogEntry(
-                        seriesTitleId = titleId,
-                        seasonNumber = seasonNumber,
-                        episodeNumber = episodeNumber,
-                        episodeTitleId = episodeTitleId,
-                        displayTitle = episode.displayTitle,
-                    ),
+            if (extraSeasons.isEmpty()) continue
+            sources += HierarchySource(extra, seasonAddresses(extraSeasons))
+        }
+        return sources
+    }
+
+    private fun seasonAddresses(seasons: List<CatalogEntry>): Map<Int, String> {
+        val addresses = LinkedHashMap<Int, String>()
+        for (season in seasons) {
+            val number = season.seasonNumber ?: continue
+            val native = season.nativeItemId.takeIf { it.isNotBlank() } ?: continue
+            addresses[number] = native
+        }
+        return addresses
+    }
+
+    private suspend fun settleContinuationDemandLocked(
+        watchStates: List<WatchState>,
+    ): ContinuationSettlement {
+        val merged = LinkedHashMap(_state.value.episodesByKey)
+        val available = hierarchySources.flatMap { it.seasons.keys }.distinct().sorted()
+        if (available.isEmpty()) return ContinuationSettlement(merged)
+        val statuses = seriesWatchStatuses(watchStates)
+
+        var remaining = available.size + 1
+        while (remaining-- > 0) {
+            val next = SeriesContinuationDemand.nextSeasonToWalk(available, statuses, walkedSeasons)
+                ?: break
+            when (val walked = walkSeasonLocked(next)) {
+                is SeasonWalk.Walked -> for ((key, entry) in walked.episodes) merged.putIfAbsent(key, entry)
+                is SeasonWalk.Unavailable -> return ContinuationSettlement(
+                    merged,
+                    unavailableSeason = next,
+                    unavailableFailure = walked.failure,
                 )
             }
         }
-        return byKey
+        return ContinuationSettlement(merged)
     }
 
-    private suspend fun loadEpisodes(seasonNumber: Int) {
+    private class ContinuationSettlement(
+        val episodes: Map<WatchKey, EpisodeCatalogEntry>,
+        val unavailableSeason: Int? = null,
+        val unavailableFailure: SeriesHierarchyPhase.Failed? = null,
+    )
+
+    private fun seriesWatchStatuses(watchStates: List<WatchState>): Map<Pair<Int, Int>, WatchStatus> {
+        val statuses = LinkedHashMap<Pair<Int, Int>, WatchStatus>()
+        for (state in watchStates) {
+            val key = state.watchKey
+            if (key.seriesId != titleId) continue
+            val season = key.seasonNumber ?: continue
+            val episode = key.episodeNumber ?: continue
+            statuses[season to episode] = state.status
+        }
+        return statuses
+    }
+
+    private suspend fun settleContinuationDemand(watchStates: List<WatchState>) {
+        if (hierarchySources.isEmpty()) return
+        walkMutex.withLock {
+            val before = _state.value.episodesByKey
+            val settlement = settleContinuationDemandLocked(watchStates)
+            if (settlement.unavailableSeason != null) return
+            val merged = settlement.episodes
+            if (merged != before) {
+                _state.update { it.copy(episodesByKey = merged) }
+            }
+        }
+    }
+
+    private suspend fun currentWatchStates(): List<WatchState> =
+        withContext(ioDispatcher) { watchStateRepository.observeAll().first() }
+
+    private sealed interface SeasonWalk {
+
+        class Walked(val episodes: Map<WatchKey, EpisodeCatalogEntry>) : SeasonWalk
+
+        class Unavailable(val failure: SeriesHierarchyPhase.Failed?) : SeasonWalk
+    }
+
+    private suspend fun walkSeasonLocked(seasonNumber: Int): SeasonWalk {
+        val sources = hierarchySources
+        if (sources.isEmpty()) return SeasonWalk.Walked(emptyMap())
+        val byKey = LinkedHashMap<WatchKey, EpisodeCatalogEntry>()
+        var stated = 0
+        var answered = 0
+        var failure: SeriesHierarchyPhase.Failed? = null
+        for (source in sources) {
+            val seasonNative = source.seasons[seasonNumber] ?: continue
+            stated += 1
+            val page = seasonPageLocked(source.port, seasonNative)
+            if (page == null) {
+                val classified = classifiedFailure()
+                if (classified == null) answered += 1 else failure = classified
+                continue
+            }
+            answered += 1
+            projectEpisodes(page.entries, seasonNumber, byKey)
+        }
+
+        if (stated == 0) return SeasonWalk.Walked(emptyMap())
+        if (answered == 0) return SeasonWalk.Unavailable(failure)
+        walkedSeasons[seasonNumber] = byKey.keys.mapNotNull { it.episodeNumber }.sorted()
+        return SeasonWalk.Walked(byKey)
+    }
+
+    private suspend fun classifiedFailure(): SeriesHierarchyPhase.Failed? {
+        val provider = hierarchyFailureProvider ?: return null
+        return withContext(ioDispatcher) { provider() }
+    }
+
+    private suspend fun ensureSeasonProjectedLocked(seasonNumber: Int) {
+        if (walkedSeasons.containsKey(seasonNumber)) return
+        val walked = walkSeasonLocked(seasonNumber)
+        if (walked !is SeasonWalk.Walked || walked.episodes.isEmpty()) return
+        _state.update { current ->
+            val merged = LinkedHashMap(current.episodesByKey)
+            for ((key, entry) in walked.episodes) merged.putIfAbsent(key, entry)
+            current.copy(episodesByKey = merged)
+        }
+    }
+
+    private suspend fun seasonPageLocked(port: CatalogPort, seasonNative: String): CatalogPage? {
+        if (seasonPages.containsKey(seasonNative)) return seasonPages[seasonNative]
+        val page = withContext(ioDispatcher) { port.children(seasonNative, 0, 200) }
+        seasonPages[seasonNative] = page
+        return page
+    }
+
+    private fun projectEpisodes(
+        rows: List<CatalogEntry>,
+        seasonNumber: Int,
+        into: MutableMap<WatchKey, EpisodeCatalogEntry>,
+    ) {
+        for (episode in rows) {
+            val episodeNumber = episode.episodeNumber ?: continue
+            val episodeTitleId = episode.titleId ?: continue
+            into.putIfAbsent(
+                WatchKey.episode(titleId, seasonNumber, episodeNumber),
+                EpisodeCatalogEntry(
+                    seriesTitleId = titleId,
+                    seasonNumber = seasonNumber,
+                    episodeNumber = episodeNumber,
+                    episodeTitleId = episodeTitleId,
+                    displayTitle = episode.displayTitle,
+                ),
+            )
+        }
+    }
+
+    private fun forgetHierarchySources() {
+        hierarchySources = emptyList()
+    }
+
+    private suspend fun publishUnresolvedHierarchy(seasonFailure: SeriesHierarchyPhase.Failed? = null) {
+        val failure = seasonFailure ?: hierarchyFailureProvider?.let { withContext(ioDispatcher) { it() } }
+        if (failure != null) {
+            _state.update { current ->
+                current.copy(
+                    hierarchy = failure,
+                    seasons = emptyList(),
+                    episodesByKey = emptyMap(),
+                    initialFocusKey = "retry",
+
+                    episodes = if (seasonFailure == null) current.episodes else emptyList(),
+                    episodesPhase = if (seasonFailure == null) {
+                        current.episodesPhase
+                    } else {
+                        SeasonEpisodesPhase.Failed(seasonFailure.message)
+                    },
+                )
+            }
+        } else {
+            _state.update {
+                it.copy(
+                    hierarchy = SeriesHierarchyPhase.Empty,
+                    seasons = emptyList(),
+                    episodesByKey = emptyMap(),
+                    initialFocusKey = "back",
+                )
+            }
+        }
+        forgetHierarchySources()
+        reattemptHierarchyIfUnresolved()
+    }
+
+    private suspend fun loadEpisodesLocked(seasonNumber: Int) {
+
+        ensureSeasonProjectedLocked(seasonNumber)
         val seasonRow = _state.value.seasons.firstOrNull { it.seasonNumber == seasonNumber }
         val seasonNative = seasonRow?.nativeItemId?.takeIf { it.isNotBlank() }
         if (seasonNative == null) {
             publishEpisodes(seasonNumber, emptyList(), SeasonEpisodesPhase.Empty)
             return
         }
-        val page = withContext(ioDispatcher) { catalog.children(seasonNative, 0, 200) }
+
+        val page = seasonPageLocked(catalog, seasonNative)
         if (page == null) {
             val failure = hierarchyFailureProvider?.let { withContext(ioDispatcher) { it() } }
             publishEpisodes(

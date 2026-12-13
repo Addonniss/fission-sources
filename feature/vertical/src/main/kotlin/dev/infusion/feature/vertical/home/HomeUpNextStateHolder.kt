@@ -20,6 +20,7 @@ import dev.infusion.core.domain.upnext.UpNextSourceResolution
 import dev.infusion.core.domain.upnext.UpNextSourceRule
 import dev.infusion.core.domain.upnext.UpNextTrackerCandidate
 import dev.infusion.core.domain.upnext.UpNextTrackerPage
+import dev.infusion.core.domain.watch.SeriesContinuationDemand
 import dev.infusion.core.domain.watch.WatchStateRepository
 import dev.infusion.core.model.EpisodeCardIdentification
 import dev.infusion.core.model.MediaArtworkRef
@@ -612,20 +613,54 @@ class HomeUpNextStateHolder(
         val callMs: Long,
         val seasonCalls: Int,
         val episodeCalls: Int,
+
+        val complete: Boolean,
     )
 
     private suspend fun episodesOf(
         hierarchy: CanonicalShowHierarchy,
         seriesId: TitleId,
+        watchStates: Map<WatchKey, WatchStatus>,
     ): HydratedHierarchy {
         val startedAt = System.nanoTime()
         var seasonCalls = 0
         var episodeCalls = 0
-        val seasons = hierarchy.seasonNumbers(seriesId).also { seasonCalls++ }.filter { it > 0 }.sorted()
-        val episodes = ArrayList<UpNextEpisode>()
-        for (season in seasons) {
-            hierarchy.episodes(seriesId, season).also { episodeCalls++ }.forEach { episode ->
-                if (episode.seasonNumber <= 0) return@forEach
+        val stated = hierarchy.seasonNumbers(seriesId).also { seasonCalls++ }
+            .filter { it > 0 }
+            .distinct()
+            .sorted()
+        if (stated.isEmpty()) {
+            return HydratedHierarchy(
+                episodes = emptyList(),
+                callMs = (System.nanoTime() - startedAt) / 1_000_000,
+                seasonCalls = seasonCalls,
+                episodeCalls = episodeCalls,
+                complete = true,
+            )
+        }
+
+        val statuses = LinkedHashMap<Pair<Int, Int>, WatchStatus>()
+        for ((key, status) in watchStates) {
+            if (key.seriesId != seriesId) continue
+            val season = key.seasonNumber ?: continue
+            val episode = key.episodeNumber ?: continue
+            statuses[season to episode] = status
+        }
+
+        val walked = LinkedHashMap<Int, List<Int>>()
+
+        val bySeason = java.util.TreeMap<Int, List<UpNextEpisode>>()
+
+        var remaining = stated.size + 1
+        while (remaining-- > 0) {
+            val season = SeriesContinuationDemand.nextSeasonToWalk(stated, statuses, walked) ?: break
+            if (season in walked) break
+            val rows = hierarchy.episodes(seriesId, season).also { episodeCalls++ }
+            val episodes = ArrayList<UpNextEpisode>(rows.size)
+            val numbers = ArrayList<Int>(rows.size)
+            for (episode in rows) {
+
+                if (episode.seasonNumber <= 0) continue
                 val release = parseRelease(episode.released)
                 episodes += UpNextEpisode(
                     seasonNumber = episode.seasonNumber,
@@ -635,13 +670,17 @@ class HomeUpNextStateHolder(
                     airedAt = release.first,
                     airedAtProvenAt = release.second,
                 )
+                if (episode.seasonNumber == season) numbers += episode.episodeNumber
             }
+            walked[season] = numbers.sorted()
+            if (episodes.isNotEmpty()) bySeason[season] = episodes
         }
         return HydratedHierarchy(
-            episodes = episodes,
+            episodes = bySeason.values.flatten(),
             callMs = (System.nanoTime() - startedAt) / 1_000_000,
             seasonCalls = seasonCalls,
             episodeCalls = episodeCalls,
+            complete = walked.keys.containsAll(stated),
         )
     }
 
@@ -868,12 +907,15 @@ class HomeUpNextStateHolder(
         }
         val hierarchy = this.hierarchy ?: return SeriesEvidence(evidence = null, reused = false)
         val buildAt = System.nanoTime()
-        val hydrated = runCatching { episodesOf(hierarchy, seriesId) }.getOrNull()
+        val hydrated = runCatching { episodesOf(hierarchy, seriesId, ledger.watchStates) }.getOrNull()
         attribution.episodesBuildMs += (System.nanoTime() - buildAt) / 1_000_000
         if (hydrated == null) return SeriesEvidence(evidence = null, reused = false)
         if (hydrated.episodes.isEmpty()) return SeriesEvidence(evidence = null, reused = false, hydrated = hydrated)
         val putAt = System.nanoTime()
-        runCatching { episodeEvidenceRetention.put(profileId, seriesId, hydrated.episodes) }
+
+        if (hydrated.complete) {
+            runCatching { episodeEvidenceRetention.put(profileId, seriesId, hydrated.episodes) }
+        }
         attribution.retentionPutMs += (System.nanoTime() - putAt) / 1_000_000
         return SeriesEvidence(
             evidence = UpNextSeriesEvidence(
