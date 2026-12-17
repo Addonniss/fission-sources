@@ -66,15 +66,16 @@ class WatchSyncCoordinator(
         ) { "connectors may only import PROGRESS, COMPLETED or UNWATCHED observations" }
         require(connectorId.isNotBlank()) { "connectorId must not be blank" }
 
-        val alreadyAppended = importedFactAlreadyHeld(
+        val ledgerEvents = ledger.eventsFor(watchKey)
+        val alreadyAppended = factHeldIn(
+            events = ledgerEvents,
             connectorId = connectorId,
-            watchKey = watchKey,
             kind = kind,
             observedAt = observedAt,
             positionMs = positionMs,
             providerPlayId = providerPlayId,
         )
-        if (!alreadyAppended) {
+        val state = if (!alreadyAppended) {
             val event = WatchEvent.Imported(
                 eventId = EventId.random(),
                 watchKey = watchKey,
@@ -87,8 +88,17 @@ class WatchSyncCoordinator(
                 providerPlayId = providerPlayId,
             )
             ledger.append(event)
+            materialize(watchKey)
+        } else {
+            val current = stateStore.current(watchKey)
+            if (current != null && materialisedIsCurrent(current, ledgerEvents)) {
+                current
+            } else {
+
+                materialize(watchKey)
+            }
         }
-        val state = materialize(watchKey)
+
         checkpointStore.save(
             ConnectorCheckpoint(
                 connectorId = connectorId,
@@ -121,15 +131,35 @@ class WatchSyncCoordinator(
         observedAt: Instant,
         positionMs: Long?,
         providerPlayId: String? = null,
-    ): Boolean =
-        ledger.eventsFor(watchKey).any { event ->
-            event is WatchEvent.Imported &&
-                event.connectorId == connectorId &&
-                event.kind == kind &&
-                event.observedAt == observedAt &&
-                (kind == WatchEvent.Kind.COMPLETED || event.positionMs == positionMs) &&
-                samePlay(event.providerPlayId, providerPlayId)
-        }
+    ): Boolean = factHeldIn(
+        events = ledger.eventsFor(watchKey),
+        connectorId = connectorId,
+        kind = kind,
+        observedAt = observedAt,
+        positionMs = positionMs,
+        providerPlayId = providerPlayId,
+    )
+
+    private fun factHeldIn(
+        events: List<WatchEvent>,
+        connectorId: String,
+        kind: WatchEvent.Kind,
+        observedAt: Instant,
+        positionMs: Long?,
+        providerPlayId: String?,
+    ): Boolean = events.any { event ->
+        event is WatchEvent.Imported &&
+            event.connectorId == connectorId &&
+            event.kind == kind &&
+            event.observedAt == observedAt &&
+            (kind == WatchEvent.Kind.COMPLETED || event.positionMs == positionMs) &&
+            samePlay(event.providerPlayId, providerPlayId)
+    }
+
+    private fun materialisedIsCurrent(state: WatchState, events: List<WatchEvent>): Boolean {
+        val producedBy = state.lastEventId ?: return false
+        return producedBy == events.lastOrNull()?.eventId
+    }
 
     private fun samePlay(held: String?, incoming: String?): Boolean =
         held == null || incoming == null || held == incoming

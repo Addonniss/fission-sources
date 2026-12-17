@@ -148,6 +148,9 @@ class JellyfinCatalogPort(
     private val hierarchyInflight =
         LinkedHashMap<HierarchyRequestKey, CompletableDeferred<CatalogPage?>>()
 
+    private val hierarchyStaleClaims =
+        LinkedHashMap<CompletableDeferred<CatalogPage?>, Unit>()
+
     @Volatile
     private var hierarchyGeneration: Long = 0L
 
@@ -1337,7 +1340,7 @@ class JellyfinCatalogPort(
                 )
                 persistPage(page)
                 outcome = page.toCatalogPage(startIndex, limit)
-                publishHierarchyReuse(key, generation, outcome)
+                publishHierarchyReuse(key, generation, claim.deferred, outcome)
             }
             return outcome
         } finally {
@@ -1376,13 +1379,21 @@ class JellyfinCatalogPort(
         synchronized(hierarchyLock) {
 
             if (hierarchyInflight[key] === deferred) hierarchyInflight.remove(key)
+            hierarchyStaleClaims.remove(deferred)
         }
         deferred.complete(outcome)
     }
 
-    private fun publishHierarchyReuse(key: HierarchyRequestKey, generation: Long, page: CatalogPage) {
+    private fun publishHierarchyReuse(
+        key: HierarchyRequestKey,
+        generation: Long,
+        claim: CompletableDeferred<CatalogPage?>,
+        page: CatalogPage,
+    ) {
         synchronized(hierarchyLock) {
             if (generation != hierarchyGeneration) return@synchronized
+
+            if (hierarchyStaleClaims.containsKey(claim)) return@synchronized
             hierarchyReuse[key] = HierarchyReuseEntry(page, clock())
             while (hierarchyReuse.size > HIERARCHY_REUSE_MAX_ENTRIES) {
                 val oldest = hierarchyReuse.entries.iterator()
@@ -1398,6 +1409,34 @@ class JellyfinCatalogPort(
             hierarchyGeneration++
             hierarchyReuse.clear()
             hierarchyInflight.clear()
+            hierarchyStaleClaims.clear()
+        }
+    }
+
+    private fun invalidateHierarchyReuseFor(parents: Set<String>) {
+        if (parents.isEmpty()) return
+        synchronized(hierarchyLock) {
+            val reused = hierarchyReuse.entries.iterator()
+            while (reused.hasNext()) {
+                if (reused.next().key.parentNativeId in parents) reused.remove()
+            }
+            val inflight = hierarchyInflight.entries.iterator()
+            while (inflight.hasNext()) {
+                val entry = inflight.next()
+                if (entry.key.parentNativeId in parents) {
+                    hierarchyStaleClaims[entry.value] = Unit
+                    inflight.remove()
+                }
+            }
+        }
+    }
+
+    private fun hierarchyParentsOf(items: List<ItemSummary>): Set<String> = buildSet {
+        for (item in items) {
+            item.id?.let(::add)
+            item.parentId?.let(::add)
+            item.seriesId?.let(::add)
+            item.seasonId?.let(::add)
         }
     }
 
@@ -1526,8 +1565,6 @@ class JellyfinCatalogPort(
     suspend fun refreshNativeItems(nativeIds: List<String>): Int {
         val wanted = nativeIds.filter { it.isNotBlank() }.distinct()
         if (wanted.isEmpty()) return 0
-
-        invalidateHierarchyReuse()
         val session = sessionProvider() ?: return 0
         val token = tokenFor(session) ?: return 0
         var mirrored = 0
@@ -1547,12 +1584,12 @@ class JellyfinCatalogPort(
             val readMs = System.currentTimeMillis() - readStart
             if (page is ApiResult.Ok) mirrored += mirrorItems(page.value.items, stage = "native", readMs = readMs)
         }
+
+        if (mirrored == 0) invalidateHierarchyReuse()
         return mirrored
     }
 
     suspend fun mirrorRecentItems(limit: Int = RECENT_ITEM_LIMIT): Int {
-
-        invalidateHierarchyReuse()
         val session = sessionProvider() ?: return 0
         val token = tokenFor(session) ?: return 0
         val readStart = System.currentTimeMillis()
@@ -1567,7 +1604,15 @@ class JellyfinCatalogPort(
             limits = limits,
         )
         val readMs = System.currentTimeMillis() - readStart
-        return if (page is ApiResult.Ok) mirrorItems(page.value.items, stage = "recent", readMs = readMs) else 0
+        if (page !is ApiResult.Ok) {
+
+            invalidateHierarchyReuse()
+            return 0
+        }
+        val mirrored = mirrorItems(page.value.items, stage = "recent", readMs = readMs)
+
+        if (mirrored == 0) invalidateHierarchyReuse()
+        return mirrored
     }
 
     suspend fun removeNativeItems(nativeIds: List<String>): Int {
@@ -1593,6 +1638,8 @@ class JellyfinCatalogPort(
             }
         }
         if (candidates.isEmpty()) return 0
+
+        invalidateHierarchyReuseFor(hierarchyParentsOf(candidates))
         val titles = candidates.map(mapper::toTitle)
         val startedAt = System.currentTimeMillis()
         val txStart = startedAt

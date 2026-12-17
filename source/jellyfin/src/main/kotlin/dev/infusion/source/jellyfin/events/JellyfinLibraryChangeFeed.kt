@@ -2,6 +2,7 @@ package dev.infusion.source.jellyfin.events
 
 import dev.infusion.core.domain.refresh.LibraryChangeFeed
 import dev.infusion.core.domain.refresh.LibraryChangeHint
+import dev.infusion.core.domain.refresh.LibraryConnectionGap
 import dev.infusion.core.domain.refresh.LibraryFeedStatus
 import dev.infusion.core.network.HardenedRequest
 import dev.infusion.core.network.HardenedWebSocketFactory
@@ -48,6 +49,9 @@ class JellyfinLibraryChangeFeed(
     private val started = AtomicBoolean(false)
 
     private val overflowed = AtomicBoolean(false)
+
+    @Volatile
+    private var hasConnected = false
 
     @Volatile
     private var handle: HardenedWebSocketHandle? = null
@@ -153,7 +157,13 @@ class JellyfinLibraryChangeFeed(
                             report(LibraryFeedStatus.CONNECTED)
                         }
 
-                        onHint(scopeHint(clock()))
+                        val gap = if (hasConnected) {
+                            LibraryConnectionGap.RECONNECT
+                        } else {
+                            hasConnected = true
+                            LibraryConnectionGap.PROCESS_START
+                        }
+                        onHint(scopeHint(clock(), connectionGap = gap))
                     }
                     is Frame.Text -> handleMessage(frame.value)
                 }
@@ -203,12 +213,17 @@ class JellyfinLibraryChangeFeed(
         )
     }
 
-    private fun scopeHint(atMs: Long): LibraryChangeHint = LibraryChangeHint(
-        serviceId = SERVICE_ID,
-        serviceInstance = serviceInstance,
-        scopeOnly = true,
-        observedAtMs = atMs,
-    )
+    private fun scopeHint(
+        atMs: Long,
+        connectionGap: LibraryConnectionGap? = null,
+    ): LibraryChangeHint =
+        LibraryChangeHint(
+            serviceId = SERVICE_ID,
+            serviceInstance = serviceInstance,
+            scopeOnly = true,
+            connectionGap = connectionGap,
+            observedAtMs = atMs,
+        )
 
     private fun report(status: LibraryFeedStatus) {
         dev.infusion.source.jellyfin.session.JellyfinForensicsLog.event(

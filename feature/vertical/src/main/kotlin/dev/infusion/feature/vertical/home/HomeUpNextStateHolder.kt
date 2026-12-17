@@ -146,13 +146,16 @@ class HomeUpNextStateHolder(
         var retentionGetMs: Long = 0
         var sufficiencyMs: Long = 0
         var sufficiencyChecks: Int = 0
+        var unfinishedProofMs: Long = 0
+        var unfinishedProved: Int = 0
         var episodesBuildMs: Long = 0
         var retentionPutMs: Long = 0
         var snapshotMs: Long = 0
         var snapshotBuilds: Int = 0
-        var orderMs: Long = 0
-        var orderRuns: Int = 0
+        var decisionMs: Long = 0
+        var decisionRuns: Int = 0
         var decisionCalls: Int = 0
+        var decisionsReused: Int = 0
 
         var seedLookups: Int = 0
         var seedHits: Int = 0
@@ -161,6 +164,7 @@ class HomeUpNextStateHolder(
         var pubAttempts: Int = 0
         var pubWithheld: Int = 0
         var pubEmitted: Int = 0
+        var pubUnchanged: Int = 0
         var pubSameVisible: Int = 0
         var pubMainThread: Int = 0
         var pubAddedKeys: Int = 0
@@ -191,19 +195,23 @@ class HomeUpNextStateHolder(
             retentionGetMs = 0
             sufficiencyMs = 0
             sufficiencyChecks = 0
+            unfinishedProofMs = 0
+            unfinishedProved = 0
             episodesBuildMs = 0
             retentionPutMs = 0
             snapshotMs = 0
             snapshotBuilds = 0
-            orderMs = 0
-            orderRuns = 0
+            decisionMs = 0
+            decisionRuns = 0
             decisionCalls = 0
+            decisionsReused = 0
             seedLookups = 0
             seedHits = 0
             seedLookupMs = 0
             pubAttempts = 0
             pubWithheld = 0
             pubEmitted = 0
+            pubUnchanged = 0
             pubSameVisible = 0
             pubMainThread = 0
             pubAddedKeys = 0
@@ -354,8 +362,16 @@ class HomeUpNextStateHolder(
         val visit = loadKey
         val tracker = resolution.effective as? UpNextSource.Tracker
 
+        val locallyKnown = LinkedHashMap<TitleId, UpNextSeriesEvidence>()
+        for ((seriesId, ledgerSeries) in ledger) {
+            retainedEvidence(profileId, seriesId, ledgerSeries)?.let { known ->
+                locallyKnown[seriesId] = known
+            }
+        }
+        val visitEvidence = ledgerEvidence.map { baseline -> locallyKnown[baseline.seriesTitleId] ?: baseline }
+
         val cachedCandidates = if (tracker != null) {
-            publishCachedAnswer(profileId, tracker, resolution, ledgerEvidence, startedAt)
+            publishCachedAnswer(profileId, tracker, resolution, visitEvidence, startedAt)
         } else {
             emptyList()
         }
@@ -363,9 +379,7 @@ class HomeUpNextStateHolder(
         val sharedCandidates =
             java.util.concurrent.atomic.AtomicReference<List<UpNextTrackerCandidate>>(cachedCandidates)
         val sharedEvidence =
-            java.util.concurrent.atomic.AtomicReference<List<UpNextSeriesEvidence>>(ledgerEvidence)
-
-        var published: List<dev.infusion.core.domain.upnext.UpNextCard>? = null
+            java.util.concurrent.atomic.AtomicReference<List<UpNextSeriesEvidence>>(visitEvidence)
         val trackerRead = tracker?.let { selected ->
             async {
                 val arrived = readTrackerVisit(profileId, selected, resolution, cachedCandidates)
@@ -386,14 +400,12 @@ class HomeUpNextStateHolder(
 
         val localMs = System.currentTimeMillis()
         val evidenceBySeries = LinkedHashMap<TitleId, UpNextSeriesEvidence>()
-        ledgerEvidence.forEach { evidenceBySeries[it.seriesTitleId] = it }
+        visitEvidence.forEach { evidenceBySeries[it.seriesTitleId] = it }
         var hydratedSeries = 0
 
         var hydrateNanos = 0L
-        var decisionNanos = 0L
         var publishNanos = 0L
         var publications = 0
-        var derivations = 0
         var reusedSeries = 0
         var episodesMapped = 0
         var seasonsMapped = 0
@@ -402,43 +414,7 @@ class HomeUpNextStateHolder(
         var hierarchyMs = 0L
         var seriesIndex = 0
 
-        val decisions = HashMap<TitleId, dev.infusion.core.domain.upnext.UpNextCard?>(ledger.size * 2)
-        var decisionsCandidates: List<UpNextTrackerCandidate>? = null
-
-        var candidateOrder: Map<TitleId, Int> = emptyMap()
-
-        fun rebuildEveryDecision(candidates: List<UpNextTrackerCandidate>) {
-            decisions.clear()
-            val candidateBySeries = candidates.groupBy { it.seriesTitleId }.mapValues { (_, entries) -> entries.first() }
-
-            candidateOrder = candidates.withIndex()
-                .groupBy({ (_, candidate) -> candidate.seriesTitleId }, { (index, _) -> index })
-                .mapValues { (_, indexes) -> indexes.first() }
-            for ((id, evidence) in evidenceBySeries) {
-                decisions[id] = UpNextProjection.decideSeries(
-                    evidence,
-                    candidateBySeries[id],
-                    today(),
-                    now(),
-                    candidateOrder[id],
-                ).card
-                derivations++
-                attribution.decisionCalls++
-            }
-            for ((id, candidate) in candidateBySeries) {
-                if (id !in evidenceBySeries) {
-                    decisions[id] = UpNextProjection.decideSeries(
-                        null,
-                        candidate,
-                        today(),
-                        now(),
-                        candidateOrder[id],
-                    ).card
-                    derivations++
-                    attribution.decisionCalls++
-                }
-            }
-        }
+        var interimPublished = false
 
         val orderedLedger = ledger.entries.sortedByDescending { it.value.activityAt ?: Instant.EPOCH }
         for ((seriesId, ledgerSeries) in orderedLedger) {
@@ -447,24 +423,31 @@ class HomeUpNextStateHolder(
                 trackerRead?.cancel()
                 return
             }
-            val enqueuedAt = System.nanoTime()
-            val hydrateAt = System.nanoTime()
-            val built = withContext(ioDispatcher) { localEvidenceFor(profileId, seriesId, ledgerSeries, enqueuedAt) }
-            val hydrateMs = (System.nanoTime() - hydrateAt) / 1_000_000
-            hydrateNanos += hydrateMs * 1_000_000
-            attribution.hydrateResumeMs += (hydrateMs - built.waitMs - built.insideMs).coerceAtLeast(0)
-            if (built.reused) reusedSeries++
-            built.hydrated?.let { hydrated ->
-                hierarchyMs += hydrated.callMs
-                hierarchySeasonCalls += hydrated.seasonCalls
-                hierarchyEpisodeCalls += hydrated.episodeCalls
-            }
-            val evidence = built.evidence
-            if (evidence != null) {
-                evidenceBySeries[seriesId] = evidence
-                hydratedSeries++
-                seasonsMapped += evidence.episodes.map { it.seasonNumber }.distinct().size
-                episodesMapped += evidence.episodes.size
+            val evidence: UpNextSeriesEvidence?
+            if (locallyKnown.containsKey(seriesId)) {
+
+                reusedSeries++
+                evidence = locallyKnown[seriesId]
+            } else {
+                val enqueuedAt = System.nanoTime()
+                val hydrateAt = System.nanoTime()
+                val built = withContext(ioDispatcher) { localEvidenceFor(profileId, seriesId, ledgerSeries, enqueuedAt) }
+                val hydrateMs = (System.nanoTime() - hydrateAt) / 1_000_000
+                hydrateNanos += hydrateMs * 1_000_000
+                attribution.hydrateResumeMs += (hydrateMs - built.waitMs - built.insideMs).coerceAtLeast(0)
+                if (built.reused) reusedSeries++
+                built.hydrated?.let { hydrated ->
+                    hierarchyMs += hydrated.callMs
+                    hierarchySeasonCalls += hydrated.seasonCalls
+                    hierarchyEpisodeCalls += hydrated.episodeCalls
+                }
+                evidence = built.evidence
+                if (evidence != null) {
+                    evidenceBySeries[seriesId] = evidence
+                    hydratedSeries++
+                    seasonsMapped += evidence.episodes.map { it.seasonNumber }.distinct().size
+                    episodesMapped += evidence.episodes.size
+                }
             }
             seriesIndex++
             val snapshotAt = System.nanoTime()
@@ -473,36 +456,27 @@ class HomeUpNextStateHolder(
             attribution.snapshotBuilds++
 
             sharedEvidence.set(snapshot)
-            val decisionAt = System.nanoTime()
-            val candidatesNow = sharedCandidates.get()
-            if (candidatesNow !== decisionsCandidates) {
-                decisionsCandidates = candidatesNow
-                rebuildEveryDecision(candidatesNow)
-            } else {
-                val candidate = candidatesNow.firstOrNull { it.seriesTitleId == seriesId }
-                decisions[seriesId] =
-                    UpNextProjection.decideSeries(
-                        evidenceBySeries[seriesId],
-                        candidate,
-                        today(),
-                        now(),
-                        candidateOrder[seriesId],
-                    ).card
-                derivations++
-                attribution.decisionCalls++
+            if (evidence != null) {
+
+                val decisionAt = System.nanoTime()
+                val own = decide(evidence, candidate = null, providerOrder = null)
+                attribution.decisionMs += (System.nanoTime() - decisionAt) / 1_000_000
+                if (!interimPublished && own.card != null) {
+
+                    val projectAt = System.nanoTime()
+                    val cards = UpNextProjection.project(snapshot, sharedCandidates.get(), today(), now()).cards
+                    attribution.decisionMs += (System.nanoTime() - projectAt) / 1_000_000
+                    attribution.decisionRuns++
+                    val publishAt = System.nanoTime()
+                    if (cards.isNotEmpty()) {
+                        interimPublished = true
+                        if (publishCards(cards, profileId, resolution, label = "progress", startedAt = startedAt)) {
+                            publications++
+                        }
+                    }
+                    publishNanos += (System.nanoTime() - publishAt)
+                }
             }
-            val orderAt = System.nanoTime()
-            val cards = UpNextProjection.ordered(decisions.values.filterNotNull())
-            attribution.orderMs += (System.nanoTime() - orderAt) / 1_000_000
-            attribution.orderRuns++
-            decisionNanos += (System.nanoTime() - decisionAt)
-            val publishAt = System.nanoTime()
-            if (cards != published) recordPublicationShape(published, cards)
-            if (cards != published && publishCards(cards, profileId, resolution, label = "progress", startedAt = startedAt)) {
-                published = cards
-                publications++
-            }
-            publishNanos += (System.nanoTime() - publishAt)
         }
         val local = evidenceBySeries.values.toList()
         trace(
@@ -511,7 +485,8 @@ class HomeUpNextStateHolder(
         )
         trace(
             "local owners hydrate_ms=${hydrateNanos / 1_000_000} reused=$reusedSeries " +
-                "decide_ms=${decisionNanos / 1_000_000} derived=$derivations " +
+                "decide_ms=${attribution.decisionMs} derived=${attribution.decisionCalls} " +
+                "decisions_reused=${attribution.decisionsReused} " +
                 "publish_ms=${publishNanos / 1_000_000} publications=$publications " +
                 "hier_season_calls=$hierarchySeasonCalls hier_episode_calls=$hierarchyEpisodeCalls " +
                 "hier_ms=$hierarchyMs seasons=$seasonsMapped episodes=$episodesMapped " +
@@ -590,15 +565,14 @@ class HomeUpNextStateHolder(
         profileId: String,
         resolution: UpNextSourceResolution,
         note: String? = null,
-    ) = publishMutex.withLock {
+    ): Boolean = publishMutex.withLock {
         val key = partitionFor(profileId, resolution)
         val current = _state.value
         val keepVisible = row === UpNextRowState.Loading &&
             key == publishedKey &&
             current.row is UpNextRowState.Loaded
         val effectiveRow = if (keepVisible) current.row else row
-        publishedKey = key
-        _state.value = HomeUpNextUiState(
+        val next = HomeUpNextUiState(
             row = effectiveRow,
             source = resolution.effective,
             sourceLabel = sourceLabel(resolution),
@@ -606,6 +580,10 @@ class HomeUpNextStateHolder(
             note = if (keepVisible) current.note else note,
             initialFocusKey = (effectiveRow as? UpNextRowState.Loaded)?.cards?.firstOrNull()?.key,
         )
+        publishedKey = key
+        if (next == current) return@withLock false
+        _state.value = next
+        true
     }
 
     private class HydratedHierarchy(
@@ -879,33 +857,58 @@ class HomeUpNextStateHolder(
         return built
     }
 
+    private fun retainedEvidence(
+        profileId: String,
+        seriesId: TitleId,
+        ledger: LedgerSeries,
+    ): UpNextSeriesEvidence? {
+        val getAt = System.nanoTime()
+        val retained = runCatching { episodeEvidenceRetention.get(profileId, seriesId) }.getOrNull()
+        attribution.retentionGetMs += (System.nanoTime() - getAt) / 1_000_000
+        if (retained == null) return null
+        val sufficiencyAt = System.nanoTime()
+        val answers = retainedEvidenceAnswers(seriesId, retained, ledger)
+        attribution.sufficiencyMs += (System.nanoTime() - sufficiencyAt) / 1_000_000
+        attribution.sufficiencyChecks++
+        if (!answers) return null
+        return UpNextSeriesEvidence(
+            seriesTitleId = seriesId,
+            seriesTitle = null,
+            episodes = retained,
+            watchStates = ledger.watchStates,
+            activityAt = ledger.activityAt,
+        )
+    }
+
     private suspend fun buildLocalEvidence(
         profileId: String,
         seriesId: TitleId,
         ledger: LedgerSeries,
     ): SeriesEvidence {
-        val getAt = System.nanoTime()
-        val retained = runCatching { episodeEvidenceRetention.get(profileId, seriesId) }.getOrNull()
-        attribution.retentionGetMs += (System.nanoTime() - getAt) / 1_000_000
-        if (retained != null) {
-            val sufficiencyAt = System.nanoTime()
-            val answers = retainedEvidenceAnswers(seriesId, retained, ledger)
-            attribution.sufficiencyMs += (System.nanoTime() - sufficiencyAt) / 1_000_000
-            attribution.sufficiencyChecks++
-            if (answers) {
-                return SeriesEvidence(
-                    evidence = UpNextSeriesEvidence(
-                        seriesTitleId = seriesId,
-                        seriesTitle = null,
-                        episodes = retained,
-                        watchStates = ledger.watchStates,
-                        activityAt = ledger.activityAt,
-                    ),
-                    reused = true,
-                )
-            }
+        retainedEvidence(profileId, seriesId, ledger)?.let { known ->
+            return SeriesEvidence(evidence = known, reused = true)
         }
         val hierarchy = this.hierarchy ?: return SeriesEvidence(evidence = null, reused = false)
+
+        val proofAt = System.nanoTime()
+        val unfinished = runCatching { provesUnfinished(hierarchy, seriesId, ledger.watchStates) }.getOrDefault(false)
+        attribution.unfinishedProofMs += (System.nanoTime() - proofAt) / 1_000_000
+        if (unfinished) {
+            attribution.unfinishedProved++
+
+            val coordinates = ledger.watchStates.keys.mapNotNull { key ->
+                val season = key.seasonNumber ?: return@mapNotNull null
+                val episode = key.episodeNumber ?: return@mapNotNull null
+                if (season <= 0 || episode <= 0) return@mapNotNull null
+                UpNextEpisode(seasonNumber = season, episodeNumber = episode)
+            }
+            if (coordinates.isNotEmpty()) {
+                val putAt = System.nanoTime()
+                runCatching { episodeEvidenceRetention.put(profileId, seriesId, coordinates) }
+                attribution.retentionPutMs += (System.nanoTime() - putAt) / 1_000_000
+            }
+            return SeriesEvidence(evidence = null, reused = false)
+        }
         val buildAt = System.nanoTime()
         val hydrated = runCatching { episodesOf(hierarchy, seriesId, ledger.watchStates) }.getOrNull()
         attribution.episodesBuildMs += (System.nanoTime() - buildAt) / 1_000_000
@@ -913,9 +916,7 @@ class HomeUpNextStateHolder(
         if (hydrated.episodes.isEmpty()) return SeriesEvidence(evidence = null, reused = false, hydrated = hydrated)
         val putAt = System.nanoTime()
 
-        if (hydrated.complete) {
-            runCatching { episodeEvidenceRetention.put(profileId, seriesId, hydrated.episodes) }
-        }
+        runCatching { episodeEvidenceRetention.put(profileId, seriesId, hydrated.episodes) }
         attribution.retentionPutMs += (System.nanoTime() - putAt) / 1_000_000
         return SeriesEvidence(
             evidence = UpNextSeriesEvidence(
@@ -954,7 +955,7 @@ class HomeUpNextStateHolder(
             season == null || episode == null || (season to episode) in coordinates
         }
         if (!covered) return false
-        val decision = UpNextProjection.decideSeries(
+        val decision = decide(
             evidence = UpNextSeriesEvidence(
                 seriesTitleId = seriesId,
                 seriesTitle = null,
@@ -963,12 +964,71 @@ class HomeUpNextStateHolder(
                 activityAt = ledger.activityAt,
             ),
             candidate = null,
-            today = today(),
-            now = now(),
+            providerOrder = null,
         )
         if (decision.card != null) return true
         return decision.reason == dev.infusion.core.domain.upnext.UpNextUnresolvedReason.NOT_YET_AIRED ||
             decision.reason == dev.infusion.core.domain.upnext.UpNextUnresolvedReason.UNFINISHED_LOCAL_EPISODE
+    }
+
+    private suspend fun provesUnfinished(
+        hierarchy: CanonicalShowHierarchy,
+        seriesId: TitleId,
+        watchStates: Map<WatchKey, WatchStatus>,
+    ): Boolean {
+        val unfinished = watchStates.entries
+            .filter { it.value == WatchStatus.IN_PROGRESS }
+            .mapNotNull { (key, _) ->
+                val season = key.seasonNumber ?: return@mapNotNull null
+                val episode = key.episodeNumber ?: return@mapNotNull null
+                if (season <= 0 || episode <= 0) return@mapNotNull null
+                season to episode
+            }
+        if (unfinished.isEmpty()) return false
+
+        val stated = hierarchy.seasonNumbers(seriesId).filter { it > 0 }.toSet()
+        if (stated.isEmpty()) return false
+        for (season in unfinished.map { it.first }.distinct().sorted()) {
+            if (season !in stated) continue
+            val wanted = unfinished.filter { it.first == season }.map { it.second }.toSet()
+            val rows = hierarchy.episodes(seriesId, season)
+            if (rows.any { row -> row.seasonNumber == season && row.episodeNumber in wanted }) return true
+        }
+        return false
+    }
+
+    private fun decide(
+        evidence: UpNextSeriesEvidence?,
+        candidate: UpNextTrackerCandidate?,
+        providerOrder: Int?,
+    ): dev.infusion.core.domain.upnext.UpNextSeriesDecision {
+        val day = today()
+        val instant = now()
+        if (evidence == null) {
+            attribution.decisionCalls++
+            return UpNextProjection.decideSeries(null, candidate, day, instant, providerOrder)
+        }
+        val releaseInstantPending = evidence.episodes.any { episode ->
+            episode.airedAtProvenAt?.let { it.isAfter(instant) } == true
+        } || (candidate?.airedAtProvenAt?.let { it.isAfter(instant) } == true)
+        val key = DecisionKey(
+            seriesTitleId = evidence.seriesTitleId,
+            episodes = evidence.episodes,
+            watchStates = evidence.watchStates,
+            activityAt = evidence.activityAt,
+            candidate = candidate,
+            providerOrder = providerOrder,
+            today = day,
+            decidedAt = if (releaseInstantPending) instant else null,
+        )
+        decisions[key]?.let { held ->
+            attribution.decisionsReused++
+            return held
+        }
+        val decision = UpNextProjection.decideSeries(evidence, candidate, day, instant, providerOrder)
+        attribution.decisionCalls++
+        decisions[key] = decision
+        return decision
     }
 
     private suspend fun readTracker(trackerId: String): TrackerRead {
@@ -1138,6 +1198,7 @@ class HomeUpNextStateHolder(
             )
             return@withLock false
         }
+        recordPublicationShape(previous = currentCards, cards = cards)
         currentCards = cards
 
         val seedAt = System.nanoTime()
@@ -1150,19 +1211,28 @@ class HomeUpNextStateHolder(
         attribution.rowCardsBuilt += row.size
         val emitAt = System.nanoTime()
         if (row == priorRow) attribution.pubSameVisible++
-        publish(UpNextRowState.Loaded(row), profileId, resolution)
+
+        val changed = publish(UpNextRowState.Loaded(row), profileId, resolution)
         attribution.pubEmitMs += (System.nanoTime() - emitAt) / 1_000_000
-        attribution.pubEmitted++
-        if (Thread.currentThread().name == MAIN_THREAD_NAME) attribution.pubMainThread++
-        trace(
-            "published $label cards=${row.size} " +
-                "artwork=${row.count { it.preview.artwork != null }} " +
-                "ms=${System.currentTimeMillis() - startedAt}",
-        )
+        if (changed) {
+            attribution.pubEmitted++
+            if (Thread.currentThread().name == MAIN_THREAD_NAME) attribution.pubMainThread++
+            trace(
+                "published $label cards=${row.size} " +
+                    "artwork=${row.count { it.preview.artwork != null }} " +
+                    "ms=${System.currentTimeMillis() - startedAt}",
+            )
+        } else {
+            attribution.pubUnchanged++
+            trace(
+                "row unchanged $label cards=${row.size} " +
+                    "ms=${System.currentTimeMillis() - startedAt}",
+            )
+        }
         val wakeAt = System.nanoTime()
         startPresentation(profileId, resolution, startedAt)
         attribution.pubWakeMs += (System.nanoTime() - wakeAt) / 1_000_000
-        true
+        changed
     }
 
     private fun recordPublicationShape(
@@ -1196,17 +1266,21 @@ class HomeUpNextStateHolder(
                 "retention_get_ms=${attribution.retentionGetMs} " +
                 "sufficiency_checks=${attribution.sufficiencyChecks} " +
                 "sufficiency_ms=${attribution.sufficiencyMs} " +
+                "unfinished_proved=${attribution.unfinishedProved} " +
+                "unfinished_proof_ms=${attribution.unfinishedProofMs} " +
                 "hydrate_build_ms=${attribution.episodesBuildMs} " +
                 "retention_put_ms=${attribution.retentionPutMs} " +
                 "snapshot_builds=${attribution.snapshotBuilds} snapshot_ms=${attribution.snapshotMs} " +
                 "decision_calls=${attribution.decisionCalls} " +
-                "order_runs=${attribution.orderRuns} order_ms=${attribution.orderMs} " +
+                "decisions_reused=${attribution.decisionsReused} " +
+                "decision_runs=${attribution.decisionRuns} decision_ms=${attribution.decisionMs} " +
                 "seed_lookups=${attribution.seedLookups} seed_hits=${attribution.seedHits} " +
                 "seed_lookup_ms=${attribution.seedLookupMs}",
         )
         trace(
             "attr publish attempts=${attribution.pubAttempts} emitted=${attribution.pubEmitted} " +
-                "withheld=${attribution.pubWithheld} same_visible=${attribution.pubSameVisible} " +
+                "withheld=${attribution.pubWithheld} unchanged=${attribution.pubUnchanged} " +
+                "same_visible=${attribution.pubSameVisible} " +
                 "main_thread=${attribution.pubMainThread} added_keys=${attribution.pubAddedKeys} " +
                 "removed_keys=${attribution.pubRemovedKeys} " +
                 "replaced_keys=${attribution.pubReplacedKeys} " +
@@ -1453,7 +1527,33 @@ class HomeUpNextStateHolder(
         data class Unavailable(val reason: String) : TrackerRead
     }
 
+    private data class DecisionKey(
+        val seriesTitleId: TitleId,
+        val episodes: List<UpNextEpisode>,
+        val watchStates: Map<WatchKey, WatchStatus>,
+        val activityAt: Instant?,
+        val candidate: UpNextTrackerCandidate?,
+        val providerOrder: Int?,
+        val today: LocalDate,
+        val decidedAt: Instant?,
+    )
+
     private companion object {
+
+        const val DECISION_MEMO_LIMIT: Int = 4096
+
+        val decisions: MutableMap<DecisionKey, dev.infusion.core.domain.upnext.UpNextSeriesDecision> =
+            java.util.Collections.synchronizedMap(
+                object : LinkedHashMap<DecisionKey, dev.infusion.core.domain.upnext.UpNextSeriesDecision>(
+                    512,
+                    0.75f,
+                    true,
+                ) {
+                    override fun removeEldestEntry(
+                        eldest: MutableMap.MutableEntry<DecisionKey, dev.infusion.core.domain.upnext.UpNextSeriesDecision>,
+                    ): Boolean = size > DECISION_MEMO_LIMIT
+                },
+            )
 
         const val MAX_PAGES: Int = 10
 

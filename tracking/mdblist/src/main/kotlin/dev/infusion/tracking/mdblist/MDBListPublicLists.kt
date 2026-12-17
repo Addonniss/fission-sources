@@ -76,7 +76,7 @@ class MDBListPublicLists(
     override suspend fun userLists(username: String): PublicListResult<List<PublicListSummary>> {
         val handle = username.trim().trimStart('@')
         if (handle.isEmpty()) return PublicListResult.Success(emptyList())
-        return discover("/lists/$handle/")
+        return userDirectory(handle)
     }
 
     override suspend fun page(ref: PublicListRef, cursor: String?): PublicListResult<PublicListPage> {
@@ -184,6 +184,31 @@ class MDBListPublicLists(
             is PublicListResult.Unsupported -> response
         }
 
+    private suspend fun userDirectory(handle: String): PublicListResult<List<PublicListSummary>> =
+        when (val response = get("/@$handle/lists")) {
+            is PublicListResult.Success -> {
+                val html = response.value
+                if (!LISTS_PANE.containsMatchIn(html)) {
+                    if (USER_NOT_FOUND.containsMatchIn(html)) {
+                        PublicListResult.Failed("not_found")
+                    } else {
+                        PublicListResult.Failed(SHAPE_CHANGED)
+                    }
+                } else {
+                    val summaries = parseUserListSummaries(html)
+                        .filter { summary -> summary.ref.owner.equals(handle, ignoreCase = true) }
+                    when {
+                        summaries.isNotEmpty() -> PublicListResult.Success(summaries)
+                        USER_LIST_CARD.containsMatchIn(html) -> PublicListResult.Failed(SHAPE_CHANGED)
+                        EMPTY_DIRECTORY.containsMatchIn(html) -> PublicListResult.Success(emptyList())
+                        else -> PublicListResult.Failed(SHAPE_CHANGED)
+                    }
+                }
+            }
+            is PublicListResult.Failed -> response
+            is PublicListResult.Unsupported -> response
+        }
+
     private suspend fun get(path: String): PublicListResult<String> {
         val url: CanonicalUrl = UrlParser.parse("$baseUrl$path")
         return try {
@@ -230,6 +255,69 @@ class MDBListPublicLists(
             maxRequestBytes = 64L * 1024,
             totalTimeoutMs = 25_000L,
         )
+
+        private val USER_LIST_CARD =
+            Regex("""<div\b[^>]*class="[^"]*\bpub-list-row\b[^"]*"[^>]*>""")
+        private val DIV_TAG = Regex("""<div\b|</div\s*>""")
+        private val LISTS_PANE =
+            Regex("""<div\b[^>]*class="[^"]*\blists-pane\b[^"]*"[^>]*>""")
+        private val EMPTY_DIRECTORY =
+            Regex("""<p\b[^>]*class="[^"]*\bpub-lists-empty\b[^"]*"[^>]*>""")
+        private val USER_NOT_FOUND =
+            Regex("""<div\b[^>]*class="[^"]*\bheader\b[^"]*"[^>]*>\s*User not found\s*</div>""")
+        private val USER_ITEM_COUNT =
+            Regex("""<span\b[^>]*class="lc-media-count"[^>]*>(\d+)</span>""")
+
+        private fun userListCardRegions(html: String): List<String> {
+            val out = ArrayList<String>(16)
+            var cursor = 0
+            while (cursor < html.length) {
+                val start = USER_LIST_CARD.find(html, cursor) ?: break
+                var depth = 1
+                var scanFrom = start.range.last + 1
+                var end = html.length
+                while (true) {
+                    val tag = DIV_TAG.find(html, scanFrom) ?: break
+                    if (tag.value.startsWith("</")) depth-- else depth++
+                    scanFrom = tag.range.last + 1
+                    if (depth == 0) {
+                        end = scanFrom
+                        break
+                    }
+                }
+                out += html.substring(start.range.first, end)
+                cursor = end
+                if (end >= html.length) break
+            }
+            return out
+        }
+
+        internal fun parseUserListSummaries(html: String): List<PublicListSummary> {
+            val out = LinkedHashMap<String, PublicListSummary>()
+            userListCardRegions(html).forEach { region ->
+                val match = LIST_HREF.find(region) ?: return@forEach
+                val owner = match.groupValues[1]
+                val slug = match.groupValues[2].trim('/')
+                if (owner.isEmpty() || slug.isEmpty() || slug.endsWith("/json")) return@forEach
+                val key = "$owner/$slug"
+                if (out.containsKey(key)) return@forEach
+                val windowEnd = (match.range.first + TITLE_WINDOW).coerceAtMost(region.length)
+                val window = region.substring(match.range.first, windowEnd)
+                val title = cardTitle(window) ?: return@forEach
+                out[key] = PublicListSummary(
+                    ref = PublicListRef(
+                        provider = PublicListProvider.MDBLIST,
+                        listId = key,
+                        owner = owner,
+                        slug = slug,
+                    ),
+                    title = title,
+                    owner = owner,
+                    itemCount = USER_ITEM_COUNT.find(region)?.groupValues?.get(1)?.toIntOrNull(),
+                )
+            }
+            return out.values.toList()
+        }
 
         private val LIST_HREF = Regex("""href="/lists/([A-Za-z0-9_.%~-]+)/([A-Za-z0-9_.%~/-]+)"""")
         private val ALT_TITLE = Regex("""alt="([^"]{1,140}?) poster \d+"""")

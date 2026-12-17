@@ -477,15 +477,39 @@ class HomeContinueWatchingStateHolder(
         val serverNativeIds = (_jellyfin.value as? JellyfinSegment.Loaded)?.items
             ?.mapTo(HashSet()) { it.nativeItemId }
         val loadedItems = (_jellyfin.value as? JellyfinSegment.Loaded)?.items.orEmpty()
-
-        val serverCanonicalKeys = HashSet<String>()
-        for (item in loadedItems) jellyfinCanonicalKey(item)?.let(serverCanonicalKeys::add)
-        val localCards = _localStates.value
+        val sortedLocalStates = _localStates.value
 
             .sortedByDescending { it.lastMeaningfulAt ?: Instant.EPOCH }
+        val localInProgressKeys = sortedLocalStates
+            .mapNotNullTo(HashSet()) { localCanonicalKey(it) }
+        val settledUnits = _finishedUnits.value
+
+        val serverCards = dedupeServerCards(loadedItems.mapNotNull(::jellyfinCard))
+            .filterNot { card -> serverCardContradictsLocalSettlement(card, settledUnits, localInProgressKeys) }
+
+        val serverCardByUnit = HashMap<String, HomeCwCard>()
+        for (card in serverCards) {
+            val unit = (card.origin as? HomeCwOrigin.Jellyfin)?.let { jellyfinCanonicalKey(it.item) }
+                ?: continue
+            serverCardByUnit.putIfAbsent(unit, card)
+        }
+        val localRepresentedUnits = HashSet<String>()
+        val localCards = sortedLocalStates
             .filterNot { state ->
-                shouldSuppressJellyfinShadow(state, serverNativeIds) ||
-                    localCanonicalKey(state)?.let(serverCanonicalKeys::contains) == true
+                if (shouldSuppressJellyfinShadow(state, serverNativeIds)) return@filterNot true
+                val unit = localCanonicalKey(state) ?: return@filterNot false
+                val serverCard = serverCardByUnit[unit] ?: return@filterNot false
+                val serverInstant = (serverCard.origin as? HomeCwOrigin.Jellyfin)
+                    ?.let { parseJellyfinLastPlayedDate(it.item.lastPlayedDate) }
+                val localInstant = state.lastMeaningfulAt
+                if (serverInstant != null && (localInstant == null || serverInstant >= localInstant)) {
+
+                    true
+                } else {
+
+                    localRepresentedUnits += unit
+                    false
+                }
             }
             .mapNotNull { state ->
                 val key = state.watchKey
@@ -496,12 +520,10 @@ class HomeContinueWatchingStateHolder(
                     artwork = _artwork.value[key],
                 )
             }
-
-        val localInProgressKeys = _localStates.value
-            .mapNotNullTo(HashSet()) { localCanonicalKey(it) }
-        val settledUnits = _finishedUnits.value
-        val jellyfinCards = dedupeServerCards(loadedItems.mapNotNull(::jellyfinCard))
-            .filterNot { card -> serverCardContradictsLocalSettlement(card, settledUnits, localInProgressKeys) }
+        val jellyfinCards = serverCards.filterNot { card ->
+            val unit = (card.origin as? HomeCwOrigin.Jellyfin)?.let { jellyfinCanonicalKey(it.item) }
+            unit != null && unit in localRepresentedUnits
+        }
 
         val cards = (localCards + jellyfinCards).sortedWith(unifiedContinueWatchingOrder)
 

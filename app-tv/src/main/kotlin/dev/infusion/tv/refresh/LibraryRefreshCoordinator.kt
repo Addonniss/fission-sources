@@ -1,6 +1,7 @@
 package dev.infusion.tv.refresh
 
 import dev.infusion.core.domain.refresh.LibraryChangeHint
+import dev.infusion.core.domain.refresh.LibraryConnectionGap
 import dev.infusion.core.domain.refresh.LibraryFeedStatus
 import dev.infusion.core.domain.refresh.LibraryRefreshReconciler
 import dev.infusion.core.domain.refresh.ProvenImportTarget
@@ -48,7 +49,11 @@ class LibraryRefreshCoordinator(
     private val pendingChanged = HashMap<String, LinkedHashSet<String>>()
     private val pendingRemoved = HashMap<String, LinkedHashSet<String>>()
     private val pendingGeneric = HashSet<String>()
+
+    private val pendingConnectionGap = HashMap<String, LibraryConnectionGap>()
     private val pendingInstance = HashMap<String, String>()
+
+    private val connectedInstances = HashSet<String>()
 
     private var activeFeeds: List<ServiceFeed> = emptyList()
     private val feedStatus = HashMap<String, LibraryFeedStatus>()
@@ -175,6 +180,7 @@ class LibraryRefreshCoordinator(
             pendingChanged.clear()
             pendingRemoved.clear()
             pendingGeneric.clear()
+            pendingConnectionGap.clear()
             pendingInstance.clear()
             feedStatus.clear()
 
@@ -203,15 +209,24 @@ class LibraryRefreshCoordinator(
     fun onHint(hint: LibraryChangeHint) {
         if (!running.get()) return
         if (hint.isEmpty) return
+        var effective = hint
 
         synchronized(lock) {
             if (activeFeeds.none { it.serviceId == hint.serviceId && it.serviceInstance == hint.serviceInstance }) {
                 return
             }
+
+            if (hint.connectionGap != null) {
+                val key = "${hint.serviceId}|${hint.serviceInstance}"
+                val alreadyConnected = !connectedInstances.add(key)
+                if (alreadyConnected && hint.connectionGap == LibraryConnectionGap.PROCESS_START) {
+                    effective = hint.copy(connectionGap = LibraryConnectionGap.RECONNECT)
+                }
+            }
         }
 
-        if (inbox.trySend(hint).isFailure) {
-            onHintOverflow(hint)
+        if (inbox.trySend(effective).isFailure) {
+            onHintOverflow(effective)
         }
     }
 
@@ -256,6 +271,13 @@ class LibraryRefreshCoordinator(
                 pendingGeneric.add(hint.serviceId)
             }
             if (hint.scopeOnly) pendingGeneric.add(hint.serviceId)
+            hint.connectionGap?.let { gap ->
+
+                val existing = pendingConnectionGap[hint.serviceId]
+                if (existing == null || gap == LibraryConnectionGap.RECONNECT) {
+                    pendingConnectionGap[hint.serviceId] = gap
+                }
+            }
             pendingInstance[hint.serviceId] = hint.serviceInstance
         }
     }
@@ -269,11 +291,13 @@ class LibraryRefreshCoordinator(
                     changed = pendingChanged[serviceId]?.toSet().orEmpty(),
                     removed = pendingRemoved[serviceId]?.toSet().orEmpty(),
                     generic = serviceId in pendingGeneric,
+                    connectionGap = pendingConnectionGap[serviceId],
                 )
             }
             pendingChanged.clear()
             pendingRemoved.clear()
             pendingGeneric.clear()
+            pendingConnectionGap.clear()
             pendingInstance.clear()
         }
         for ((serviceId, pending) in snapshot) {
@@ -284,6 +308,7 @@ class LibraryRefreshCoordinator(
                 changedNativeIds = pending.changed,
                 removedNativeIds = pending.removed,
                 scopeOnly = pending.generic || (pending.changed.isEmpty() && pending.removed.isEmpty()),
+                connectionGap = pending.connectionGap,
                 observedAtMs = clock(),
             )
             for (reconciler in reconcilers) {
@@ -395,6 +420,7 @@ class LibraryRefreshCoordinator(
         val changed: Set<String>,
         val removed: Set<String>,
         val generic: Boolean,
+        val connectionGap: LibraryConnectionGap?,
     )
 
     companion object {

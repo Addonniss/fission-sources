@@ -50,8 +50,8 @@ class UpNextCanonicalShowHierarchy(
     private sealed interface SeriesOrder {
 
         class Answer(val order: CanonicalEpisodeOrder) : SeriesOrder {
-            val remaining: MutableSet<Int> =
-                order.episodes.mapTo(mutableSetOf()) { episode -> episode.seasonNumber }
+
+            val remaining: MutableSet<Int> = order.seasonsRead.toMutableSet()
         }
 
         class Building(
@@ -157,9 +157,13 @@ class UpNextCanonicalShowHierarchy(
         if (seasonNumber > 0) {
             when (val held = orders[key]) {
                 is SeriesOrder.Answer -> {
-                    held.remaining.remove(seasonNumber)
-                    if (held.remaining.isEmpty()) orders.remove(key)
-                    return@withContext held.order.episodes.filter { it.seasonNumber == seasonNumber }
+                    if (seasonNumber in held.order.seasonsRead) {
+                        held.remaining.remove(seasonNumber)
+                        if (held.remaining.isEmpty()) orders.remove(key)
+                        return@withContext held.order.episodes.filter { it.seasonNumber == seasonNumber }
+                    }
+
+                    orders.remove(key)
                 }
                 is SeriesOrder.Building ->
 
@@ -167,8 +171,9 @@ class UpNextCanonicalShowHierarchy(
                 null ->
 
                     durableOrder(identity, key)?.let { order ->
-                        val episodes = order.episodes.filter { it.seasonNumber == seasonNumber }
-                        if (episodes.isNotEmpty()) return@withContext episodes
+                        if (seasonNumber in order.seasonsRead) {
+                            return@withContext order.episodes.filter { it.seasonNumber == seasonNumber }
+                        }
                     }
             }
         }
@@ -192,15 +197,19 @@ class UpNextCanonicalShowHierarchy(
             if (building.readSeasons.containsAll(building.expectedSeasons)) {
                 orders.remove(key)
                 commit(building)
+            } else {
+
+                commit(building, complete = false)
             }
         }
         episodes
     }
 
-    private suspend fun commit(building: SeriesOrder.Building) {
+    private suspend fun commit(building: SeriesOrder.Building, complete: Boolean = true) {
         val order = CanonicalEpisodeOrder(
             seasons = building.statedSeasons,
             episodes = building.episodes.toList(),
+            seasonsRead = building.readSeasons.toSet(),
         )
         val startedAt = System.nanoTime()
         val written = runCatching {
@@ -208,7 +217,8 @@ class UpNextCanonicalShowHierarchy(
         }.getOrDefault(false)
         trace(
             "episode order record written=$written ms=${(System.nanoTime() - startedAt) / 1_000_000} " +
-                "seasons=${order.seasons.size} episodes=${order.episodes.size}",
+                "seasons=${order.seasons.size} read=${order.seasonsRead.size} " +
+                "episodes=${order.episodes.size} complete=$complete",
         )
     }
 

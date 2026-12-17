@@ -12,11 +12,20 @@ data class LibraryChangeHint(
 
     val scopeOnly: Boolean = false,
 
+    val connectionGap: LibraryConnectionGap? = null,
+
     val observedAtMs: Long,
 ) {
 
     val isEmpty: Boolean
         get() = !scopeOnly && changedNativeIds.isEmpty() && removedNativeIds.isEmpty()
+}
+
+enum class LibraryConnectionGap {
+
+    PROCESS_START,
+
+    RECONNECT,
 }
 
 enum class LibraryFeedStatus {
@@ -63,6 +72,13 @@ data class ProvenImportTarget(
     val key: String
         get() = listOf(titleId, kind.name, seasonNumber ?: "-", episodeNumber ?: "-", provenAtMs)
             .joinToString("|")
+}
+
+interface FullReconcileDueStore {
+
+    fun lastFullReconcileAtMs(scope: String): Long?
+
+    fun recordFullReconcile(scope: String, atMs: Long)
 }
 
 interface LibraryRefreshReconciler {

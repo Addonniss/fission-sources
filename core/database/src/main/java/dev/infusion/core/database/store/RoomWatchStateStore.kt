@@ -23,7 +23,12 @@ class RoomWatchStateStore(
     override fun save(state: WatchState) {
         val canonical = state.watchKey.canonicalForConvergence(supersession)
         val stored = if (canonical == state.watchKey) state else state.copy(watchKey = canonical)
-        watchStateDao.upsert(WatchStateMapper.toEntity(scope.activeProfileId, stored, updatedAtMs = clock.nowMs()))
+        val profileId = scope.activeProfileId
+        val candidate = WatchStateMapper.toEntity(profileId, stored, updatedAtMs = clock.nowMs())
+
+        val existing = watchStateDao.get(profileId, candidate.watchKey)
+        if (existing != null && existing.copy(updatedAtMs = candidate.updatedAtMs) == candidate) return
+        watchStateDao.upsert(candidate)
     }
 
     override fun observe(key: WatchKey): Flow<WatchState?> =

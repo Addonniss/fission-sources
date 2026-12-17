@@ -5,6 +5,8 @@ import dev.infusion.core.model.metadata.MediaIdentity
 data class CanonicalEpisodeOrder(
     val seasons: List<Int>,
     val episodes: List<CanonicalEpisodeRef>,
+
+    val seasonsRead: Set<Int> = seasons.filter { it > 0 }.toSet(),
 )
 
 interface CanonicalEpisodeOrderEvidenceStore {

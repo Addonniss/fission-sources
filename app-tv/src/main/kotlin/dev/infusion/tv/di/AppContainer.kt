@@ -5517,6 +5517,16 @@ class AppContainer(
     val originRoutingRegistryForTest: dev.infusion.source.addon.shells.OriginRoutingRegistry
         get() = originRoutingRegistry
 
+    private val jellyfinFullReconcileDueStore:
+        dev.infusion.core.domain.refresh.FullReconcileDueStore by lazy {
+        dev.infusion.core.database.refresh.SharedPreferencesFullReconcileDueStore(context)
+    }
+
+    private fun jellyfinFullReconcileScope(): String? =
+        jellyfinSource?.let { graph ->
+            "${graph.sourceId.value}|${graph.currentUserId() ?: "-"}"
+        }
+
     private val libraryRefreshReconcilers:
         List<dev.infusion.core.domain.refresh.LibraryRefreshReconciler> by lazy {
         listOf(
@@ -5556,6 +5566,8 @@ class AppContainer(
                     }
                 },
                 onDiagnostic = { reason -> android.util.Log.i("live-refresh", reason) },
+                fullScanScope = { jellyfinFullReconcileScope() },
+                fullScanDueStore = jellyfinFullReconcileDueStore,
             ),
             dev.infusion.tv.refresh.AcquisitionRefreshReconciler(
                 acquisition = { acquisitionCoordinator },

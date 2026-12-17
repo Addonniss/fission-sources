@@ -295,9 +295,18 @@ class PlayerStateHolder(
 
     private var pendingNextRequestId: Long? = null
 
+    private var attemptNextOnCompletion: NextOnCompletionEvidence? = null
+
     data class NextTransitionRequest(
         val requestId: Long,
         val nextEpisode: EpisodeIdentityUi,
+    )
+
+    private data class NextOnCompletionEvidence(
+        val sessionId: SessionId?,
+        val requestId: Long,
+        val triggerMs: Long,
+        val boundaryPositionMs: Long,
     )
 
     private val isEpisode: Boolean = watchKey.isEpisode
@@ -548,6 +557,8 @@ class PlayerStateHolder(
         nextCountdownConsumed = false
         attemptNextTransitioned = false
         pendingNextRequestId = null
+
+        attemptNextOnCompletion = null
         _nextTransition.value = null
         cancelNextCountdown()
 
@@ -1176,6 +1187,14 @@ class PlayerStateHolder(
     private fun closureCompletesAttempt(positionMs: Long, durationMs: Long?): Boolean =
         attemptCompletionThresholds?.qualifies(isEpisode, positionMs, durationMs) == true
 
+    private fun consumeNextOnCompletionEvidence(): NextOnCompletionEvidence? {
+        if (!isEpisode) return null
+        val evidence = attemptNextOnCompletion ?: return null
+        attemptNextOnCompletion = null
+        if (evidence.sessionId != watchSessionId) return null
+        return evidence
+    }
+
     private fun handleEnded() {
         val current = _state.value ?: return
 
@@ -1236,7 +1255,9 @@ class PlayerStateHolder(
 
         val finalPositionMs = current.positionMs
         val finalDurationMs = current.durationMs
-        val completed = closureCompletesAttempt(finalPositionMs, finalDurationMs)
+
+        val nextOnBoundary = consumeNextOnCompletionEvidence()
+        val completed = closureCompletesAttempt(finalPositionMs, finalDurationMs) || nextOnBoundary != null
         val event = WatchEvent.Local(
             eventId = EventId.random(),
             watchKey = watchKey,
@@ -1250,7 +1271,11 @@ class PlayerStateHolder(
         PlayerForensicsLog.event(
             "closure-classification",
             "kind=${event.kind} positionMs=$finalPositionMs durationMs=${finalDurationMs ?: -1L} " +
-                "threshold=${attemptCompletionThresholds?.forKind(isEpisode)?.percent ?: -1} episode=$isEpisode",
+                "threshold=${attemptCompletionThresholds?.forKind(isEpisode)?.percent ?: -1} episode=$isEpisode" +
+                (nextOnBoundary?.let {
+                    " nextOnBoundary=reached triggerMs=${it.triggerMs} " +
+                        "boundaryPositionMs=${it.boundaryPositionMs} requestId=${it.requestId}"
+                } ?: ""),
         )
 
         terminalStopPositionMs = current.positionMs
@@ -1552,6 +1577,14 @@ class PlayerStateHolder(
         stingerToastJob = null
     }
 
+    private fun nextEpisodeTriggerMs(current: PlayerUiState): Long? = NextEpisodeTrigger.triggerMs(
+        priorityOnline = attemptOnlineNextPriority,
+        credits = current.segments?.ofType(SegmentType.CREDITS).orEmpty(),
+        chapters = mergedChapters(),
+        durationMs = current.durationMs,
+        fallbackPercent = attemptFallbackTriggerPercent,
+    )
+
     private fun recomputeNextEpisode(positionMs: Long) {
 
         val upNextFlow = upNextState ?: return
@@ -1569,13 +1602,7 @@ class PlayerStateHolder(
             if (current.nextEpisode != null) _state.value = current.copy(nextEpisode = null)
             return
         }
-        val trigger = NextEpisodeTrigger.triggerMs(
-            priorityOnline = attemptOnlineNextPriority,
-            credits = current.segments?.ofType(SegmentType.CREDITS).orEmpty(),
-            chapters = mergedChapters(),
-            durationMs = current.durationMs,
-            fallbackPercent = attemptFallbackTriggerPercent,
-        )
+        val trigger = nextEpisodeTriggerMs(current)
         val reached = trigger != null && positionMs >= trigger
         if (!reached) {
 
@@ -1678,6 +1705,19 @@ class PlayerStateHolder(
         cancelNextCountdown()
         val id = ++nextRequestCounter
         pendingNextRequestId = id
+
+        val live = _state.value
+        if (isEpisode && live != null && live.phase in ACTIVE_PLAYBACK_STATES) {
+            val trigger = nextEpisodeTriggerMs(live)
+            if (trigger != null && live.positionMs >= trigger) {
+                attemptNextOnCompletion = NextOnCompletionEvidence(
+                    sessionId = watchSessionId,
+                    requestId = id,
+                    triggerMs = trigger,
+                    boundaryPositionMs = live.positionMs,
+                )
+            }
+        }
         _nextTransition.value = NextTransitionRequest(requestId = id, nextEpisode = identity)
         publishNextEpisodeUi()
     }

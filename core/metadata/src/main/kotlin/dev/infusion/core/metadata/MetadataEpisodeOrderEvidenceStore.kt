@@ -70,7 +70,11 @@ class MetadataEpisodeOrderEvidenceStore(
                 "episodes=${record.episodes.size} seasons=${record.seasons.size} " +
                 "total_ms=${totalMs(startedAt)}",
         )
-        return CanonicalEpisodeOrder(seasons = record.seasons, episodes = record.episodes)
+        return CanonicalEpisodeOrder(
+            seasons = record.seasons,
+            episodes = record.episodes,
+            seasonsRead = record.seasonsRead,
+        )
     }
 
     private class StampReads {
@@ -138,7 +142,8 @@ class MetadataEpisodeOrderEvidenceStore(
             val statedAboveZero = order.seasons.filter { it > 0 }.distinct()
             if (statedAboveZero.isEmpty()) return refuse("no_positive_seasons", order)
 
-            if (!seasonsRead.containsAll(statedAboveZero)) return refuse("incomplete_walk", order)
+            val readAboveZero = seasonsRead.filter { it > 0 && it in statedAboveZero }.toSortedSet()
+            if (readAboveZero.isEmpty()) return refuse("incomplete_walk", order)
 
             if (captured.keys.none { it.first == detailsNamespace && it.second == key }) {
                 return refuse("details_unbound", order)
@@ -157,13 +162,17 @@ class MetadataEpisodeOrderEvidenceStore(
             }
             if (stamps.isEmpty()) return refuse("no_stamps", order)
 
-            val episodes = order.episodes.distinctBy { it.seasonNumber to it.episodeNumber }
+            val episodes = order.episodes
+                .filter { it.seasonNumber in readAboveZero }
+                .distinctBy { it.seasonNumber to it.episodeNumber }
+            if (episodes.isEmpty()) return refuse("empty_episodes", order)
             val seasons = order.seasons.distinct().sorted()
             val payload = codec.encode(
                 EpisodeOrderRecord(
                     seasons = seasons,
                     episodes = episodes,
                     stamps = stamps.sortedWith(compareBy({ it.namespace }, { it.key })),
+                    seasonsRead = readAboveZero,
                 ),
             ) ?: return refuse("encode_failed", order)
             val written = runCatching {
@@ -174,7 +183,8 @@ class MetadataEpisodeOrderEvidenceStore(
             trace(
                 "evidence order record written=$written " +
                     "reason=${if (written) "stored" else "store_failed"} " +
-                    "stamps=${stamps.size} episodes=${episodes.size} seasons=${seasons.size}",
+                    "stamps=${stamps.size} episodes=${episodes.size} seasons=${seasons.size} " +
+                    "seasons_read=${readAboveZero.size}",
             )
             return written
         }
@@ -201,6 +211,8 @@ data class EpisodeOrderRecord(
     val seasons: List<Int>,
     val episodes: List<CanonicalEpisodeRef>,
     val stamps: List<SourceStamp>,
+
+    val seasonsRead: Set<Int>,
 )
 
 class EpisodeOrderEvidenceCodec {
@@ -231,6 +243,7 @@ class EpisodeOrderEvidenceCodec {
         JSONObject()
             .put("v", FORMAT_VERSION)
             .put("seasons", JSONArray(record.seasons))
+            .put("read", JSONArray(record.seasonsRead.toSortedSet().toList()))
             .put("episodes", episodes)
             .put("stamps", stamps)
             .toString()
@@ -246,6 +259,17 @@ class EpisodeOrderEvidenceCodec {
             if (season !is Number) return null
             seasons += season.toInt()
         }
+        val readJson = document.optJSONArray("read") ?: return null
+        val seasonsRead = LinkedHashSet<Int>(readJson.length())
+        for (index in 0 until readJson.length()) {
+            val season = readJson.opt(index)
+            if (season !is Number) return null
+            val number = season.toInt()
+
+            if (number <= 0 || number !in seasons) return null
+            seasonsRead += number
+        }
+        if (seasonsRead.isEmpty()) return null
         val episodesJson = document.optJSONArray("episodes") ?: return null
         val episodes = ArrayList<CanonicalEpisodeRef>(episodesJson.length())
         for (index in 0 until episodesJson.length()) {
@@ -264,6 +288,8 @@ class EpisodeOrderEvidenceCodec {
                 runtimeMinutes = runtime,
             )
         }
+
+        if (episodes.any { it.seasonNumber !in seasonsRead }) return null
         val stampsJson = document.optJSONArray("stamps") ?: return null
         val stamps = ArrayList<SourceStamp>(stampsJson.length())
         for (index in 0 until stampsJson.length()) {
@@ -274,11 +300,11 @@ class EpisodeOrderEvidenceCodec {
             val storedAtMs = entry.opt(2) as? Number ?: return null
             stamps += SourceStamp(sourceNamespace, key, storedAtMs.toLong())
         }
-        EpisodeOrderRecord(seasons = seasons, episodes = episodes, stamps = stamps)
+        EpisodeOrderRecord(seasons = seasons, episodes = episodes, stamps = stamps, seasonsRead = seasonsRead)
     }.getOrNull()
 
     private companion object {
 
-        const val FORMAT_VERSION = 1
+        const val FORMAT_VERSION = 2
     }
 }

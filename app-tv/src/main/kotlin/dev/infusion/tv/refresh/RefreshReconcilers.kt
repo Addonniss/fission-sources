@@ -1,7 +1,9 @@
 package dev.infusion.tv.refresh
 
 import dev.infusion.core.domain.acquisition.AcquisitionService
+import dev.infusion.core.domain.refresh.FullReconcileDueStore
 import dev.infusion.core.domain.refresh.LibraryChangeHint
+import dev.infusion.core.domain.refresh.LibraryConnectionGap
 import dev.infusion.core.domain.refresh.LibraryRefreshReconciler
 import dev.infusion.core.domain.refresh.ProvenImportKind
 import dev.infusion.core.domain.refresh.ProvenImportTarget
@@ -27,6 +29,12 @@ class JellyfinRefreshReconciler(
 
     private val fullScanMinIntervalMs: Long = 60_000L,
 
+    private val fullScanScope: () -> String?,
+
+    private val fullScanDueStore: FullReconcileDueStore,
+
+    private val fullScanDueHorizonMs: Long = 30 * 60_000L,
+
     private val onDiagnostic: (String) -> Unit = {},
 ) : LibraryRefreshReconciler {
 
@@ -35,9 +43,6 @@ class JellyfinRefreshReconciler(
         if (configured()) setOf(JellyfinLibraryChangeFeed.SERVICE_ID) else emptySet()
 
     override val catchUpIntervalMs: Long = 120_000L
-
-    @Volatile
-    private var lastFullScanAtMs: Long = Long.MIN_VALUE / 2
 
     override suspend fun reconcile(hint: LibraryChangeHint) {
         if (hint.removedNativeIds.isNotEmpty()) {
@@ -49,12 +54,12 @@ class JellyfinRefreshReconciler(
         }
         if (hint.scopeOnly) {
             val now = clock()
-            val due = now - lastFullScanAtMs >= fullScanMinIntervalMs
+            val due = fullScanDue(gap = hint.connectionGap, now = now)
 
             runCatching { mirrorRecentItems() }
             onDiagnostic("jellyfin-reconcile origin=push scope=recent fullDue=$due")
             if (due) {
-                lastFullScanAtMs = now
+                recordFullScan(now)
                 runCatching { refreshHome() }
                 onDiagnostic("jellyfin-reconcile origin=push scope=full")
             }
@@ -72,9 +77,24 @@ class JellyfinRefreshReconciler(
     }
 
     override suspend fun catchUp(serviceId: String) {
-        lastFullScanAtMs = clock()
+
+        recordFullScan(clock())
         runCatching { refreshHome() }
         onDiagnostic("jellyfin-reconcile origin=fallback scope=full")
+    }
+
+    private fun fullScanDue(gap: LibraryConnectionGap?, now: Long): Boolean {
+        val last = fullScanScope()?.let { fullScanDueStore.lastFullReconcileAtMs(it) } ?: return true
+        val interval = when (gap) {
+            LibraryConnectionGap.PROCESS_START -> fullScanDueHorizonMs
+            LibraryConnectionGap.RECONNECT, null -> fullScanMinIntervalMs
+        }
+        return now - last >= interval
+    }
+
+    private fun recordFullScan(atMs: Long) {
+        val scope = fullScanScope() ?: return
+        fullScanDueStore.recordFullReconcile(scope, atMs)
     }
 
     override suspend fun reconcileProvenImport(target: ProvenImportTarget): Boolean {
